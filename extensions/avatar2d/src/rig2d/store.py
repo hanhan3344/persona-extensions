@@ -595,6 +595,8 @@ class PackStore:
         if not isinstance(pid, str) or not ID_RE.match(pid):
             return []
         d = os.path.join(self.packs_dir, pid)
+        if not _is_real_dir(d):   # a symlinked pack directory is not part of the library (never listed, never pruned)
+            return []
         try:
             names = os.listdir(d)
         except OSError:
@@ -870,10 +872,16 @@ class PackStore:
         st["packs"][pid] = {"next": max(next_n, self._next_number(entry))}
 
     def _remove_tree(self, path: str) -> None:
-        """Removes a directory under DATA: renamed aside first (it disappears atomically), then deleted."""
+        """Removes a directory under DATA: renamed aside first (it disappears atomically), then deleted. Every
+        component between DATA and the path must be a real directory: a symlink placed under DATA by hand (say
+        packs/<id> -> a folder elsewhere) is never followed into, so nothing outside DATA can be removed."""
         path = os.path.abspath(path)
         if os.path.commonpath([path, self.data]) != self.data or path == self.data:
             raise ValueError("refusing to remove a path outside the data directory")
+        parent = os.path.dirname(path)
+        expected = os.path.normpath(os.path.join(os.path.realpath(self.data), os.path.relpath(parent, self.data)))
+        if os.path.realpath(parent) != expected:
+            raise ValueError("refusing to remove through a symlink inside the data directory")
         if not os.path.lexists(path):
             return
         if not _is_real_dir(path):
@@ -1730,6 +1738,9 @@ class PackStore:
         info = self._state_entry(st, target)
         n = max([self._next_number(info)] + [v + 1 for v in existing])
         pdir = os.path.join(self.packs_dir, target)
+        if os.path.lexists(pdir) and not _is_real_dir(pdir):
+            raise ImportProblem(problem("unknown", detail=f"packs/{target} in the data directory is not a folder "
+                                                         f"(a link or a file); move it away first"), 409)
         os.makedirs(pdir, mode=0o700, exist_ok=True)
         tmp = os.path.join(pdir, f".{n}.tmp-{secrets.token_hex(4)}")
         os.rename(candidate, tmp)

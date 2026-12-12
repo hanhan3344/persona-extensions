@@ -25,6 +25,7 @@ import asyncio
 import json
 import os
 import re
+import stat
 
 from aiohttp import web
 
@@ -233,11 +234,16 @@ def _calls(w, limit: int) -> list[dict]:
 
 
 async def start_mgmt(w, sock_path: str) -> web.AppRunner:
-    """Serves the management API on the extension's unix socket (mode 0600, a stale socket removed first)."""
+    """Serves the management API on the extension's unix socket (mode 0600, a stale socket removed first). Anything
+    else at that path (a file, a link, a typo'd --mgmt-socket naming state.json) is left alone and the start fails."""
     try:
-        os.unlink(sock_path)
+        st = os.lstat(sock_path)
     except FileNotFoundError:
         pass
+    else:
+        if not stat.S_ISSOCK(st.st_mode):
+            raise SystemExit(f"--mgmt-socket {sock_path}: an existing file that is not a socket; not removing it")
+        os.unlink(sock_path)
     runner = web.AppRunner(build_app(w), access_log=None)
     await runner.setup()
     site = web.UnixSite(runner, sock_path)
