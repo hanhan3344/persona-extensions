@@ -76,6 +76,7 @@ type segment struct {
 	pcm      []int16
 	end      bool
 	changed  time.Time
+	closedAt time.Time
 	controls []command
 }
 type change struct {
@@ -128,7 +129,7 @@ func (s *session) receive(reader *lk.ByteStreamReader, from string) {
 	}
 	s.queue = append(s.queue, seg)
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); seg.end = true; s.mu.Unlock() }()
+	defer func() { s.mu.Lock(); seg.end = true; seg.closedAt = time.Now(); s.mu.Unlock() }()
 	// Keep partial samples across SDK chunks. The rational accumulator avoids
 	// drift when a stream uses a different rate (including 44.1 kHz).
 	var buf [4096]byte
@@ -447,7 +448,7 @@ func (p *player) frame() {
 	cmds := s.pending
 	s.pending = nil
 	var data []int16
-	var final, ended bool
+	var final, ended, draining bool
 	if len(s.queue) > 0 {
 		q := s.queue[0]
 		if time.Since(q.changed) > 10*time.Second {
@@ -456,9 +457,16 @@ func (p *player) frame() {
 		final = q.end
 		off := idx * samples
 		if final && len(q.pcm) <= off {
-			ended = true
-			s.queue = s.queue[1:]
-			cmds = append(cmds, q.controls...)
+			// The sender closes the data stream before sending clear_buffer.
+			// A paced tail may already be drained when its trailer arrives. Allow
+			// the interrupt RPC to win without adding delay to speech onset or
+			// to a reply whose trailer arrived while audio was still queued.
+			draining = p.active && len(s.queue) == 1 && time.Since(q.closedAt) < 100*time.Millisecond
+			if !draining {
+				ended = true
+				s.queue = s.queue[1:]
+				cmds = append(cmds, q.controls...)
+			}
 		} else if final || len(q.pcm) >= off+samples {
 			// Do not wait for an extra packet to satisfy lookahead. Analyze uses
 			// all available future samples and pads a short tail with silence.
@@ -526,7 +534,7 @@ func (p *player) frame() {
 	if speaking != 0 {
 		p.index++
 	}
-	if p.active && data == nil {
+	if p.active && data == nil && !draining {
 		s.metrics.underruns++
 	}
 	s.metrics.frame(now, speaking != 0)

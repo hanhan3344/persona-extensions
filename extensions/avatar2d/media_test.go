@@ -50,6 +50,14 @@ func TestSessionControlsAndClear(t *testing.T) {
 	if rpc(sender, `{"name":"missing"}`, false)["error"] != "unknown_expression" {
 		t.Fatal("unknown expression")
 	}
+	// A stream trailer can arrive just before the clear RPC, with all
+	// currently available PCM already played.
+	s.queue[0].pcm = s.queue[0].pcm[:samples]
+	s.queue[0].closedAt = time.Now()
+	p.frame()
+	if len(events) != 1 {
+		t.Fatal("trailer preempted the interruption", events)
+	}
 	if _, err = s.interrupt(lk.RpcInvocationData{CallerIdentity: sender}); err != nil {
 		t.Fatal(err)
 	}
