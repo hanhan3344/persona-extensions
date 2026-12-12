@@ -1,6 +1,6 @@
 module github.com/nwverse/persona-extensions/extensions/avatar2d
 
-go 1.27.4
+go 1.27.1
 
 require (
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.11-20260415201107-50325440f8f2.1 // indirect
@@ -80,7 +80,7 @@ require (
 	github.com/nwverse/persona/sdk/go v0.0.0
 	github.com/pion/rtcp v1.2.20
 	github.com/pion/webrtc/v4 v4.2.26
-	github.com/thesyncim/gopus v0.2.11
+	github.com/thesyncim/gopus v0.2.2
 	golang.org/x/image v0.37.0
 	golang.org/x/text v0.43.0
 	golang.org/x/time v0.16.0

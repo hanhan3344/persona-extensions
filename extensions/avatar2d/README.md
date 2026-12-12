@@ -26,7 +26,7 @@ avatar2d import --check pack --preview checked.png
 
 ## Development
 
-Build with Go 1.27.4 or later. The program calls the verified Cisco library through purego without cgo. `internal/rig` implements validation, framing, resampling, motion, visemes and rendering. `internal/store` manages versioned imports; `internal/ui` provides the packs page and read-only tools. The service, LiveKit sessions and extension protocol run in the same process.
+Build with Go 1.27.1 or later. Keep the Opus dependency compatible with the toolchain specified in `pluginkit/go.mod`. The program calls the verified Cisco library through purego without cgo. `internal/rig` implements validation, framing, resampling, motion, visemes and rendering. `internal/store` manages versioned imports; `internal/ui` provides the packs page and read-only tools. The service, LiveKit sessions and extension protocol run in the same process.
 
 ```sh
 go test ./...
