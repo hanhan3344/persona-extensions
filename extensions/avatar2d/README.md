@@ -1,51 +1,37 @@
 # 2D Avatar (avatar2d)
 
-A talking 2D avatar drawn on the hub's CPU from a character pack, as the avatar service of the [Realtime Voice](../voice/README.md) extension: no GPU and no cloud service. A pack is a base picture plus eye and mouth sprites; the engine animates it from the reply audio (mouth shapes, blinks, breathing, small head motion and expressions) and publishes it into the call's LiveKit room as the avatar participant, the way the voice extension's generic avatar service expects. The extension is a Python program; the engine, rig2d, ships in its package (`src/rig2d/`).
+A Go service that draws a talking 2D avatar on the hub CPU. Connect [Realtime Voice](../voice/README.md) to its loopback launch endpoint. The service follows the reply audio, animates the character pack at 25 fps and publishes constrained-baseline H.264 and Opus to LiveKit. A geometric placeholder is available until you choose a pack.
 
-Read this before installing:
+See the [extension guide](../../docs/extensions/avatar2d.md) for installation, the service key, settings, uploads, privacy and troubleshooting. The voice extension must share the hub's loopback network. The sandbox cannot selectively expose the listener and WebRTC media: for a file install, use `personad extension sandbox avatar2d off` only after reviewing the package. The service listens on `127.0.0.1:18790` by default. The management socket is private to the hub.
 
-- **The sandbox must be off.** The voice extension reaches the avatar at a loopback address on the hub's machine (`127.0.0.1:18790` by default) and the engine joins the LiveKit room over WebRTC, which the sandbox's egress proxy does not carry. Installed from the official market, the sandbox is off by default; a package installed from a file or another market starts sandboxed, so turn it off on the hub's machine (`personad extension sandbox avatar2d off`, or Network and isolation in the admin UI). The voice extension needs its sandbox off for the avatar as well.
-- **Python 3.10 to 3.13 with pip on the hub's machine.** The program itself needs only the standard library, so it answers the hub at once; on first start it installs its hash-locked dependencies (about 130 MB: LiveKit's SDK, NumPy, OpenCV headless, aiohttp) from PyPI into its data directory. When `python3` is older or newer, it uses the first `python3.13` … `python3.10` on the hub's `PATH`, and otherwise says what to install.
-- **macOS 15 or later, or Linux with glibc 2.28 or later.** Some pinned wheels are built for nothing older: OpenCV headless 5.1 for macOS 15 (arm64 and x86_64), LiveKit's SDK 1.2.1 for manylinux 2.28 (x86_64 and aarch64). Alpine (musl) and Windows are not supported. On an older system pip finds nothing to install, and the page says the system is not supported.
-- **CPU.** Each call is rendered and H.264-encoded in software at 25 frames a second, at the size the call asks for (`video.width` × `video.height`, e.g. 448 × 768 portrait; capped to half a core per call) or, when it asks for none, square 512 × 512 or 720 × 720; **画面** (`quality`) `auto` picks the square size by a short self-test at start. The manifest asks for at most 2 cores and 1 GB, but the hub enforces those limits only inside a sandbox, so **同时通话数** (`max_sessions`, default 4) is what bounds the load.
-- **Characters are private.** The package carries no pictures besides its icon. Packs stay in the extension's data directory on the hub; the page, the assistant tools and the logs never carry picture bytes or the service key.
+## Video codec
 
-- [Extension guide](../../docs/extensions/avatar2d.md): connecting the voice extension, uploading packs, settings, data and limits, privacy
-- [Installation](../../docs/installation.md)
-- [Development and tests](../../docs/development.md#add-a-python-extension)
-- [Manifest](persona-extension.json)
+OpenH264 Video Codec provided by Cisco Systems, Inc.
 
-## How it runs
+No video encoder binary is bundled. When **启用 OpenH264 视频编码** (`openh264_enabled`, on by default) is enabled, first startup downloads only the [official Cisco OpenH264 2.7.0 library](https://github.com/cisco/openh264/releases/tag/v2.7.0) from `https://ciscobinary.openh264.org/`. The extension verifies SHA-256 before and after decompression, then stores the library in `openh264/` in its data directory. On every subsequent startup the cached library is verified before it is loaded. Turn the setting off to prevent both download and use, or back on to resume. The [complete Cisco licence and AVC conditions](assets/OPENH264.txt) apply; coverage is not unconditional, especially for remunerated uses. See also the [third-party notices](assets/THIRD_PARTY.txt).
 
-```text
-hub extension manager
-  └─ bin/avatar2d (src/avatar2d, standard library only)
-       protocol on stdin/stdout; installs requirements.txt; answers /health on the extension's socket while
-       installing; supervises the engine; the page and the read-only assistant tools
-       └─ <python> -m rig2d.service (src/rig2d, with the installed dependencies)
-            contract service  127.0.0.1:18790, bearer key   POST /launch, DELETE /launch/<id>, GET /launch/poster, GET /health
-            management API    the extension's unix socket   reached through the hub at /api/v1/extensions/avatar2d/<path>
-```
+For offline setup, obtain the matching `.bz2` directly from Cisco, unpack it, then set **本机 OpenH264 动态库路径** (`openh264_path`) to the absolute path of the unpacked file. The same [pinned hashes](internal/codec/download.go) apply. A bad local path never triggers a download. If disabled, offline without a copy, or unable to verify or load the file, the extension shows the reason in `/health`, `avatar2d_status` and the packs page, and refuses calls. Correct the setting or remove a damaged cached copy and retry. Linux requires glibc 2.28 or later and the standard C++ runtime. Releases target Linux and macOS on amd64 and arm64.
 
-The engine is restarted with a backoff when it exits or stops answering, and stopped within the hub's 5 seconds when the hub stops the extension.
+## Pack importer
 
-## Files
-
-| Path | What |
-| --- | --- |
-| `bin/avatar2d` | The launcher: puts `src/` on the path and starts `avatar2d.main`. |
-| `src/avatar2d/` | The extension program (standard library only): `wire.py` the protocol, `main.py` the methods, `config.py` settings, `deps.py` the dependency install, `boot_http.py` the bootstrap HTTP, `supervisor.py` the engine's process, `client.py` the engine's management API, `page.py` the page, `tools.py` the assistant tools. |
-| `src/rig2d/` | The engine. It is maintained in its own source tree and copied here whole, so change it there rather than here. `lkavatar.py` is vendored from livekit-agents 1.9.1 under the Apache License 2.0 (`LICENSE.livekit-agents`). |
-| `requirements.txt` | The engine's dependencies, every package pinned with the SHA-256 of every file of its release. Generated by `tools/pin.py`. |
-| `tools/pin.py` | Regenerates `requirements.txt` from PyPI's JSON API: `python3 tools/pin.py > requirements.txt` (from this directory). |
-| `tools/draw_icon.py` | Draws `assets/icon.png` (needs NumPy and OpenCV; not packaged). |
-| `tests/` | Standard-library tests with a stand-in engine (`tests/fake_engine.py`). |
-
-## Tests
+Run the platform executable from `bin/` (shown as `avatar2d` below). Import and validation do not start the service or fetch a codec.
 
 ```sh
-cd extensions/avatar2d
-python3 -I -B -m unittest discover -s tests
+avatar2d import --base base.png --sprites sprites --rects rects.json \
+  --out pack --id demo --label Demo --preview sheet.png
+avatar2d import --check pack --preview checked.png
 ```
 
-They need nothing installed and use no network: a stand-in engine with the same command line serves a synthetic management API, and the dependency installer runs against a fake pip.
+`--base`, `--sprites`, `--rects` and `--out` build a rig2d-pack v1 directory. Cropped sprites and full-canvas layers are accepted. `--id` and `--label` override layout metadata. The importer derives a rig from eye and mouth positions; `--rig overrides.json` merges overrides. `--preview` writes a contact sheet outside the output pack. `--force` replaces an existing pack; leave it off to avoid overwriting. `--check` validates an existing directory, including its checksums if present. Zip the resulting directory for upload, or point `pack_path` at it.
+
+## Development
+
+Build with Go 1.27.4 or later. The program calls the verified Cisco library through purego without cgo. `internal/rig` implements validation, framing, resampling, motion, visemes and rendering. `internal/store` manages versioned imports; `internal/ui` provides the packs page and read-only tools. The service, LiveKit sessions and extension protocol run in the same process.
+
+```sh
+go test ./...
+go vet ./...
+CGO_ENABLED=0 go build -o avatar2d .
+```
+
+Tests run offline. Set `AVATAR2D_TEST_OPENH264` to a matching local Cisco library to include the native encoder smoke test. From the repository root run `scripts/ci.sh pkg avatar2d` to check and package all targets.

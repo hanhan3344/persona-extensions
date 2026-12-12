@@ -14,9 +14,9 @@ This page describes version 0.1.0. When the manifest shown in the install previe
 ## Before you use it
 
 - **Sandbox off.** The voice extension connects to the avatar service at a loopback address on the hub's machine, and the engine joins the LiveKit room over WebRTC. Inside the sandbox neither works: on Linux the sandbox has a network namespace of its own whose loopback is not the hub's, on macOS its profile allows no network but the egress proxy, and the proxy carries no WebRTC media. Installed from the official market, the sandbox is off by default. A package installed from a file, a URL or another market starts sandboxed; turn it off on the hub's machine with `personad extension sandbox avatar2d off`, or under Network and isolation on the extension's page in the admin UI. The voice extension needs its sandbox off for the avatar too (its own guide says so).
-- **System.** The hub's machine must run macOS 15 or later (Apple silicon or Intel) or Linux with glibc 2.28 or later (x86_64 or aarch64): some pinned wheels are built for nothing older (OpenCV headless 5.1 ships macOS 15 wheels only, LiveKit's SDK 1.2.1 `manylinux_2_28` wheels only). Alpine (musl) and Windows are not supported. On an older system pip finds no file it may install, and the page says that the system is not supported rather than blaming the network.
-- **Python.** The hub's machine needs Python 3.10, 3.11, 3.12 or 3.13 with pip. When `python3` is another version, the extension uses the first `python3.13`, `python3.12`, `python3.11` or `python3.10` on the hub's `PATH`. With none, the page says what to install (Homebrew's `python@3.12`, or the distribution's `python3.12` and `python3-pip`); restart the extension afterwards.
-- **First start.** The program answers the hub right away and then installs its dependencies from PyPI (`pypi.org`, `files.pythonhosted.org`) into its data directory: about 130 MB, a minute or two. The page shows the progress. Every package, the transitive ones too, is pinned in [`requirements.txt`](../../extensions/avatar2d/requirements.txt) with the SHA-256 of each of its files, so what runs is fixed by the release. A failed install says why and retries by itself (or press 重试).
+- **System.** Use Linux (glibc 2.28 or newer and the standard C++ runtime) or macOS, on x86-64 or arm64. The Go executable contains the engine and pack importer.
+- **OpenH264 Video Codec provided by Cisco Systems, Inc.** The binary is not included. With `openh264_enabled` on, the first start fetches the matching [Cisco 2.7.0 release](https://github.com/cisco/openh264/releases/tag/v2.7.0) directly from `ciscobinary.openh264.org` over HTTPS and checks the archive and library SHA-256. Later starts verify and reuse the library. The owner can disable or re-enable it in settings. See the [complete binary licence](../../extensions/avatar2d/assets/OPENH264.txt), including limits on covered uses.
+- **Offline.** Obtain the matching file directly from Cisco, decompress it and set `openh264_path` to its absolute path. A configured file must pass the same library check; there is no network fallback. Without a working codec, `/health` and `avatar2d_status` show the reason and calls return 503.
 - **Same machine as the voice extension.** The service listens on loopback only, so the voice extension must run on the same hub.
 
 ## Connect the voice extension
@@ -64,6 +64,8 @@ On the page, tap a pack for its details: 设为当前 makes it active from the n
 | **服务地址** (`listen`) | `127.0.0.1:18790` | Where the contract service listens: `127.0.0.1` or `localhost` with a port from 1024 to 65535, nothing else. Change the voice extension's **数字人服务** with it. When another program already holds the port, the engine is not started: the page names the address and the extension tries again on its backoff. |
 | **同时通话数** (`max_sessions`) | 4 | At most this many calls get an avatar at once (1 to 8). |
 | **画面** (`quality`) | `auto` | The size of calls that ask for no size: square `512`, `720`, or `auto`, which picks one by a CPU self-test at start, at 25 frames a second. A call that asks for a size (below) gets that size instead. |
+| **启用 OpenH264 视频编码** (`openh264_enabled`) | on | Enable or disable OpenH264 Video Codec provided by Cisco Systems, Inc. |
+| **本机 OpenH264 动态库路径** (`openh264_path`) | empty | Absolute path to a verified Cisco 2.7.0 library instead of downloading it. |
 
 A change restarts the extension, and with it the engine; a call in progress ends with voice only.
 
@@ -73,9 +75,9 @@ The launch request's `video` object may carry `width` and `height` (multiples of
 
 ## Status and the assistant
 
-`avatar2d_status` answers the extension's state (`installing` with its progress, `starting`, `ready`, `error` with the reason), the Python in use and the engine's restarts, and once the engine runs: the active pack and version, the calls in progress, the output size and the library's size. `avatar2d_packs` lists the library (`versions: true` adds every kept version) and says whether **本机角色包目录** is in force (`pack_path_in_use`). Both are read-only, offered to coding Agents too, and leave out any field named like a key or token.
+`avatar2d_status` answers the extension's state (`installing`, `starting`, `ready`, `error` with the reason), the codec version and availability, and once the engine runs: the active pack and version, the calls in progress, the output size and the library's size. `avatar2d_packs` lists the library (`versions: true` adds every kept version) and says whether **本机角色包目录** is in force (`pack_path_in_use`). Both are read-only, offered to coding Agents too, and leave out any field named like a key or token.
 
-Through the hub, a device with full access also reaches the engine's management API at `/api/v1/extensions/avatar2d/<path>`: `GET /health`, `GET /status`, `GET /packs`, `GET /packs/{id}`, `POST /packs`, `PUT /active`, `DELETE /packs/{id}`, `GET /service`, `GET /calls`. Other callers get `403`. While the dependencies install or the engine restarts, `GET /health` answers the state and every other path `503` with the reason.
+Through the hub, a device with full access also reaches the engine's management API at `/api/v1/extensions/avatar2d/<path>`: `GET /health`, `GET /status`, `GET /packs`, `GET /packs/{id}`, `POST /packs`, `PUT /active`, `DELETE /packs/{id}`, `GET /service`, `GET /calls`, `POST /launch`, `DELETE /launch/{sid}`, `GET /launch/poster`. Other callers get `403`. During codec preparation or startup, `GET /health` answers the state and every other path `503` with the reason. Send the LiveKit token inside the JSON launch body, not as a query parameter. Use the device authorization header for hub routes. The direct loopback listener instead requires the service key.
 
 ## Data and limits
 
@@ -87,8 +89,9 @@ Everything lives in the extension's data directory (`~/.persona/extensions/data/
 | `state.json` | The active pack, version and look. |
 | `imports/` | Uploads being checked; removed after 24 hours. |
 | `keys/service.key` | The contract service's key. |
-| `stats/`, `logs/` | Per-call numbers and the engine's event log: numbers and opaque ids only. |
-| `cache/` | Rebuildable: the installed dependencies (`deps-py3XX-<hash>/`) and scaled working copies of packs. |
+| `local_state.json` | Selected variant of a local pack. |
+| `stats/calls.jsonl` | The most recent 50 calls: timings, counts, pack ID and a hashed call ID. |
+| `openh264/` | Verified Cisco library. Scaled views are cached in memory. |
 
 Limits: an upload up to 200 MB; a pack up to 300 MB and 2,000 files unpacked, pictures up to 4,096 pixels a side (larger than 2,048 are scaled to 2,048 for drawing); the whole library up to 1 GiB, with a warning at 800 MB, so that an upgrade's data snapshot can always be restored; the newest 3 versions of each pack are kept.
 
@@ -96,7 +99,7 @@ Uninstalling deletes the data directory, packs included, unless you keep the dat
 
 ## Privacy
 
-- Characters are private and never published: the package holds code and its icon only, and its tests use generated geometric shapes.
+- The bundled example is a geometric placeholder. Imported characters are private and never published.
 - Pictures leave the hub only to the owner's devices: the poster and the video go through the voice extension's call to devices with full access; the management API answers devices with full access only.
 - Nothing goes to a model: the assistant tools return no picture bytes and no keys.
 - The contract service listens on loopback only and requires its key, so other programs on the machine cannot start sessions or read the poster.
@@ -106,9 +109,9 @@ Uninstalling deletes the data directory, packs included, unless you keep the dat
 
 | Symptom | What to do |
 | --- | --- |
-| The page says Python is too old or too new | Install Python 3.10–3.13 with pip on the hub's machine, then restart the extension. |
-| The install fails | The page shows pip's last line. The hub's machine must reach `pypi.org` and `files.pythonhosted.org`; with the sandbox on, those are the only hosts allowed. Press 重试. |
+| OpenH264 cannot be downloaded | Check access to `ciscobinary.openh264.org` and retry, or set the absolute path to a library downloaded from Cisco. |
+| SHA-256 mismatch | Do not load the file. Check platform and version, replace the invalid local copy or remove the bad cached file and restart. |
 | Calls have no avatar | Check that this page says 运行中, that the voice extension's **数字人服务** matches **服务地址** here and its key is the current `service.key`, that both extensions have the sandbox off, and that **同时通话数** is not used up. |
-| The page says the system is not supported | The hub's machine is older than macOS 15 or glibc 2.28, or runs musl or Windows: pip finds no wheel of a pinned package for it. Run the extension on a supported hub. |
-| The page says the service address is taken | Another program listens on **服务地址**'s port. Pick another port here (and in the voice extension's **数字人服务**), or stop that program; the extension tries again by itself. |
-| The engine keeps restarting | The page shows the last exit; the extension's log in the admin UI has the engine's own lines. |
+| The library cannot load | Check the system architecture and Linux C++ runtime. Other libraries and unsupported platforms cannot be substituted. |
+| The page says the service address is taken | Another program listens on **服务地址**'s port. Pick another port here (and in the voice extension's **数字人服务**), or stop that program; restart the extension. |
+| OpenH264 disabled | Turn it on in settings to resume video calls. |
