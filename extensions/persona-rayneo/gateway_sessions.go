@@ -22,6 +22,7 @@ func gatewaySessions(groups []segment) []segment {
 		i, ok := bySession[session]
 		if !ok {
 			merged := makeSegment(append([]line(nil), g.Lines...))
+			merged.Source = g.Source
 			// Keep the portal Session as the view key. The digest ledger uses the
 			// same native Session key, so the timeline can attach the local
 			// semantic digest and still navigate the complete raw transcript.
@@ -33,6 +34,10 @@ func gatewaySessions(groups []segment) []segment {
 		mergedLines := append(append([]line(nil), out[i].Lines...), g.Lines...)
 		merged := makeSegment(mergedLines)
 		merged.Key = session
+		merged.Source = out[i].Source
+		if merged.Source == "" {
+			merged.Source = g.Source
+		}
 		out[i] = merged
 	}
 	return out

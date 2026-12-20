@@ -1473,14 +1473,12 @@ func recordDigestLocalPhrases(text string) []string {
 	text = recordModelTimeStripRe.ReplaceAllString(text, "")
 	localStop := map[string]bool{
 		"特别": true, "特别爱": true, "好像": true, "感觉": true, "觉得": true, "相当": true,
-		"专门": true, "慢慢悠悠": true, "各位朋友": true, "关注": true, "别人": true,
-		"头头": true, "两位": true, "二三": true, "一个": true, "什么": true, "怎么": true,
+		"专门": true, "关注": true, "别人": true,
+		"两位": true, "一个": true, "什么": true, "怎么": true,
 		"就是": true, "现场": true, "对话": true, "片段": true, "记录": true,
-		"单位": true, "随便": true, "单位随便怎么": true, "别人什么": true, "呃": true, "唯": true,
+		"单位": true, "随便": true, "呃": true,
 	}
-	// These are still extractive. A hint is accepted only when it occurs in
-	// the current Clip, and it wins over shorter fragments such as “象城”.
-	hints := []string{"董事长秘书", "火山引擎", "万象城", "深圳湾", "北大湖", "理想汽车", "蔚来", "深圳", "罗湖", "滑雪", "雪场", "雪板", "马拉松", "景区", "超市", "机场", "飞机", "导航", "高速", "停车", "学校", "公司", "论文", "工资", "电影", "影院", "火锅", "咖啡", "手机", "耳机", "价格", "套餐"}
+	hints := []string{"会议", "项目", "测试", "计划", "发布", "出行", "机场", "导航", "停车", "学校", "公司", "电影", "餐厅", "超市", "手机", "耳机", "价格", "套餐"}
 	runes := []rune(text)
 	phrases := make([]string, 0, 8)
 	for _, hint := range hints {

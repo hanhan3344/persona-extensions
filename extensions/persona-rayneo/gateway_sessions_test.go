@@ -4,7 +4,7 @@ import "testing"
 
 func TestGatewaySessionsUsesPortalSessionAsTopLevelRecord(t *testing.T) {
 	groups := []segment{
-		makeSegment([]line{{Key: hashID("a"), Session: "aaaaaaaa", At: 1000, End: 2000, Text: "第一段"}}),
+		{Source: "官方传送门字段：Session、At、End、Text、Speaker。标题、摘要、章节为本地推导。", Lines: []line{{Key: hashID("a"), Session: "aaaaaaaa", At: 1000, End: 2000, Text: "第一段"}}},
 		makeSegment([]line{{Key: hashID("b"), Session: "aaaaaaaa", At: 10 * 60 * 1000, End: 11 * 60 * 1000, Text: "第二段"}}),
 		makeSegment([]line{{Key: hashID("c"), Session: "bbbbbbbb", At: 12 * 60 * 1000, End: 13 * 60 * 1000, Text: "另一会话"}}),
 	}
@@ -17,5 +17,8 @@ func TestGatewaySessionsUsesPortalSessionAsTopLevelRecord(t *testing.T) {
 	}
 	if out[0].Key == groups[0].Key || out[0].Key == groups[1].Key {
 		t.Fatalf("merged session reused an episode key: %q", out[0].Key)
+	}
+	if out[0].Source != groups[0].Source {
+		t.Fatalf("merged session lost source: got %q want %q", out[0].Source, groups[0].Source)
 	}
 }
