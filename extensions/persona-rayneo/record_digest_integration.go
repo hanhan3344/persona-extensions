@@ -45,7 +45,10 @@ const (
 	recordDigestModelLabel       = "rayneo-digest"
 	recordDigestModelMaxTokens   = 2400
 	recordDigestModelCallTimeout = 45 * time.Second
-	recordDigestOverallTimeout   = 90 * time.Second
+	// A long official Session is analyzed as ordered chunks plus one synthesis
+	// call. Ninety seconds was shorter than that pipeline for yesterday's
+	// 759/1717-line sessions and caused valid records to become exhausted.
+	recordDigestOverallTimeout = 5 * time.Minute
 
 	recordDigestTrialTimeout  = 30 * time.Second
 	recordDigestTrialMaxLines = 64
