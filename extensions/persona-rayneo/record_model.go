@@ -52,7 +52,7 @@ const (
 	// Four KiB is too small for one legitimate long transcript clip and makes
 	// the splitter reject the whole record before it can call the model.
 	recordModelMaxInputBytes      = 32 << 10
-	recordModelMaxLinesPerChunk   = 256
+	recordModelMaxLinesPerChunk   = 1024
 	recordModelMaxChunks          = 128 // 128 * 32 KiB covers the 4 MiB local record bound.
 	recordModelMaxSynthesisBytes  = 128 << 10
 	recordModelMaxResponseBytes   = 64 << 10

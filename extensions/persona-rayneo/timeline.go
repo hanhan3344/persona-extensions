@@ -203,6 +203,16 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		if d.Equal(today) {
 			st.Day = ""
 		}
+	case recordDigestJournalNextID, recordDigestJournalPrevID:
+		if !s.cfg.Gateway || !s.digest.enabled.Load() || st.Key == "" || st.Mode != "" || len(r.Values) != 0 {
+			return nil, invalidPage()
+		}
+		if a == recordDigestJournalNextID {
+			st.DigestPage = min(st.DigestPage+1, 100000)
+		} else {
+			st.DigestPage = max(st.DigestPage-1, 0)
+		}
+		a = ""
 	case "more", "next", "prev":
 		// A stale action from before the upgrade must never shrink the list.
 		if st.Mode == "manage" || st.Key == "" && st.Mode != "" || st.Key != "" && st.Mode != "raw" && st.Mode != "" && st.Mode != "chapters" {
@@ -213,16 +223,6 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		} else if a != "prev" {
 			st.Page = min(st.Page+1, 100000)
 		}
-	case "digest_next", "digest_prev":
-		if st.Key == "" || st.Mode != "" && st.Mode != "chapters" {
-			return nil, invalidPage()
-		}
-		if a == "digest_next" {
-			st.DigestPage = min(st.DigestPage+1, 100000)
-		} else if st.DigestPage > 0 {
-			st.DigestPage--
-		}
-		a = ""
 	case "tab", "chapter", "collapse", "expand":
 		if st.Key == "" || !st.navigate(a, r.Values) {
 			return nil, invalidPage()
@@ -252,7 +252,13 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		}
 	}
 	base := s.readerArchive()
-	groups, e := s.readerDay(d)
+	var groups []segment
+	var e error
+	if s.cfg.Gateway {
+		groups, e = s.readerDay(d)
+	} else {
+		groups, e = s.day(d)
+	}
 	if e != nil || base != s.readerArchive() {
 		return nil, invalidPage()
 	}
@@ -307,11 +313,6 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		v.Tabs = weekTabs(d, today)
 		dayTitle += "  ·  " + utcLabel(d)
 		dayStream(v, groups, z, &st, dayTitle, d.Format(time.DateOnly))
-		if s.cfg.Gateway {
-			if ts := s.recordDigestTimelineSections(r, z, d.Format(time.DateOnly), groups); len(ts) > 0 {
-				v.Sections = append(v.Sections, ts...)
-			}
-		}
 		if r.Platform == "android" {
 			v.Sections[0].Title = "时间线  ·  " + utcLabel(d)
 		}
@@ -328,6 +329,11 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 			return nil, invalidPage()
 		}
 		g := groups[i]
+		if s.cfg.Gateway && s.digest.enabled.Load() {
+			if in, ok := s.recordDigestDisplayInputFor(g.Key); ok && in.Digest.Title != "" {
+				g.Recap = &digestNote{Title: in.Digest.Title, Summary: in.Digest.Summary.Text, Coverage: "本地模型推导"}
+			}
+		}
 		if s.cfg.Gateway && (a == "edit_scene" || strings.HasPrefix(a, "mark_") || a == "recap") {
 			return nil, invalidPage()
 		}
@@ -380,26 +386,14 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 			g.topics = g.chapters()
 			episodeHeader(v, g, z, st, warning)
 			if st.Mode == "chapters" {
-				if s.cfg.Gateway {
-					if digestSections := s.recordDigestJournalSections(r, &st, g, groups); len(digestSections) > 0 {
-						v.Sections = append(v.Sections, digestSections...)
-					} else if err := chapterStream(v, g, z, &st); err != nil {
-						return nil, err
-					}
-				} else if err := chapterStream(v, g, z, &st); err != nil {
+				if err := chapterStream(v, g, z, &st); err != nil {
 					return nil, err
 				}
 			} else {
+				summaryStream(v, g, &st)
 				if s.cfg.Gateway {
-					if digestSections := s.recordDigestJournalSections(r, &st, g, groups); len(digestSections) > 0 {
-						v.Sections = append(v.Sections, digestSections...)
-					} else {
-						summaryStream(v, g, &st)
-					}
+					v.Sections = append(v.Sections, s.recordDigestJournalSections(r, &st, g, groups)...)
 				} else {
-					summaryStream(v, g, &st)
-				}
-				if !s.cfg.Gateway {
 					var options []wire.Component
 					if canModel {
 						b := tap("recap", "重新总结整段")

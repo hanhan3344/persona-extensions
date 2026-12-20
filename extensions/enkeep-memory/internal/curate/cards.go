@@ -341,7 +341,7 @@ func (c *Curator) buildCardRequestLocked(key string, persons []string, items []*
 	return string(raw), lineIDs, itemIDs
 }
 
-// cardCall folds one group's actions into its card with one call (halves on a refusal).
+// cardCall folds one group's actions into its card with one call (halves on unreadable output; skips refusals without retrying).
 func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, persons []string, items []*entry.Entry, today string, run *store.Run, cacheSystem ...bool) error {
 	body, lineIDs, itemIDs := c.buildCardRequestLocked(key, persons, items, today)
 	resp, err := m.Complete(ctx, model.Request{Step: "cards", Tier: model.Small, System: cardsPrompt, User: body,
@@ -349,16 +349,19 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 	if cause, ok := model.SplitCauseOf(err); ok {
 		if cause == model.SplitCauseRefused {
 			run.Counts["cards_refused"]++
-		} else {
-			run.Counts["cards_unreadable"]++
-		}
-		if len(items) == 1 {
-			if cause == model.SplitCauseRefused {
-				c.standalone(items[0], cause, run)
-			} else {
-				run.Counts["cards_unreadable_pending"]++
-				c.logf("cards %s %s: single item unreadable, left pending for next pass", key, items[0].ID)
+			run.Counts["cards_refused_skipped"] += len(items)
+			for _, it := range items {
+				if it != nil && it.Live() {
+					c.standalone(it, cause, run)
+				}
 			}
+			c.logf("cards %s: refused batch of %d item(s), skipped without splitting", key, len(items))
+			return nil
+		}
+		run.Counts["cards_unreadable"]++
+		if len(items) == 1 {
+			run.Counts["cards_unreadable_pending"]++
+			c.logf("cards %s %s: single item unreadable, left pending for next pass", key, items[0].ID)
 			return nil
 		}
 		half := len(items) / 2
@@ -403,20 +406,22 @@ func (c *Curator) cardCallUnlocked(ctx context.Context, m model.Model, key strin
 		c.St.Lock()
 		if cause == model.SplitCauseRefused {
 			run.Counts["cards_refused"]++
-		} else {
-			run.Counts["cards_unreadable"]++
-		}
-		if len(liveIDs) == 1 {
-			if cause == model.SplitCauseRefused {
-				c.St.BeginEventBatch()
-				if e := c.St.S.Entries[liveIDs[0]]; e != nil && e.Live() {
+			run.Counts["cards_refused_skipped"] += len(liveIDs)
+			c.St.BeginEventBatch()
+			for _, id := range liveIDs {
+				if e := c.St.S.Entries[id]; e != nil && e.Live() {
 					c.standalone(e, cause, run)
 				}
-				_ = c.St.EndEventBatch()
-			} else {
-				run.Counts["cards_unreadable_pending"]++
-				c.logf("cards %s %s: single item unreadable, left pending for next pass", key, liveIDs[0])
 			}
+			_ = c.St.EndEventBatch()
+			c.logf("cards %s: refused batch of %d item(s), skipped without splitting", key, len(liveIDs))
+			c.St.Unlock()
+			return nil
+		}
+		run.Counts["cards_unreadable"]++
+		if len(liveIDs) == 1 {
+			run.Counts["cards_unreadable_pending"]++
+			c.logf("cards %s %s: single item unreadable, left pending for next pass", key, liveIDs[0])
 			c.St.Unlock()
 			return nil
 		}
@@ -1009,8 +1014,13 @@ func (c *Curator) cardInput(today string) people.Input {
 	due, overdue := CommitmentsDue(s, today)
 	in := people.Input{Entries: s.Entries, Contacts: s.Contacts, Merges: s.PersonMerges, Switches: s.Switches, Rhythm: s.Rhythm,
 		Today: today, Names: func(p string) string { return c.personName(speaker.PersonID(p)) },
-		QuoteOf: s.QuoteOf, QuoteHint: s.QuoteHintLookup(), ColdForPerson: s.ColdEntriesForPerson, ColdEntryByID: s.ColdEntryByID,
+		QuoteOf: s.QuoteOf, EvidenceOf: s.EntryEvidence, QuoteHint: s.QuoteHintLookup(), ColdForPerson: s.ColdEntriesForPerson, ColdEntryByID: s.ColdEntryByID,
 		Due: map[string]bool{}, Overdue: map[string]bool{}}
+	if s.Graph == nil {
+		if gh := s.GraphHotIndex(); gh != nil {
+			in.GraphMerges = gh.PersonMerges
+		}
+	}
 	for _, e := range due {
 		in.Due[e.ID] = true
 	}
@@ -1138,6 +1148,11 @@ func (c *Curator) SyncPeopleProfiles(ctx context.Context, today, runID string) (
 	defer c.runMu.Unlock()
 	c.St.Lock()
 	defer c.St.Unlock()
+	releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainProposals, store.LedgerDomainApplied, store.LedgerDomainGraph)
+	if lerr != nil {
+		return 0, 0, lerr
+	}
+	defer releaseLedgers()
 	if strings.TrimSpace(today) == "" {
 		today = c.today()
 	}
@@ -1292,7 +1307,7 @@ func (c *Curator) observeRhythm(ctx context.Context, today string) {
 		start = addDays(cur, 1)
 	}
 	for d := start; d <= today; d = addDays(d, 1) {
-		us, err := c.units(ctx, d)
+		us, err := c.unitsReadOnly(ctx, d)
 		if err != nil {
 			c.logf("rhythm %s: %v", d, err)
 			continue
@@ -1356,7 +1371,7 @@ func (c *Curator) weeklyPeopleUnlocked(ctx context.Context, m model.Model, days 
 // state from before the list, a replay): no model. Call it with the store's lock held.
 func (c *Curator) PeopleCatchUp(ctx context.Context, from, to string) error {
 	for d := from; d <= to; d = addDays(d, 1) {
-		us, err := c.units(ctx, d)
+		us, err := c.unitsReadOnly(ctx, d)
 		if err != nil {
 			return err
 		}
@@ -1888,6 +1903,11 @@ func (c *Curator) RunPeople(ctx context.Context, from, to string, dry bool) (*st
 		return nil, cerr
 	}
 	defer releaseCold()
+	releaseLedgers, lerr := c.holdLedgers(store.LedgerDomainProposals, store.LedgerDomainApplied, store.LedgerDomainGraph, store.LedgerDomainTelemetry)
+	if lerr != nil {
+		return nil, lerr
+	}
+	defer releaseLedgers()
 	run := &store.Run{ID: fmt.Sprintf("people-%s-%d", to, c.now().Unix()), Kind: "people", Period: to,
 		Started: c.stamp(), DryRun: dry, Counts: map[string]int{}}
 	if err := c.PeopleCatchUp(ctx, from, to); err != nil {

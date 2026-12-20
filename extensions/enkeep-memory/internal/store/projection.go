@@ -442,6 +442,8 @@ func (s *Store) ReadProjection(now time.Time) *State {
 // MutateEntry returns a writable *entry.Entry for id under the Copy-on-Write contract:
 // if a snapshot has been published and the entry belongs to a published generation (e.Gen() <= publishedGen),
 // the entry is deep-cloned in memory, tagged with publishedGen+1, and installed into s.S.Entries[id] before returning.
+// If the entry's full evidence is currently lazily externalized on disk, it is hydrated first so mutations never
+// lose non-representative evidence rows.
 // Subsequent mutations to the same entry before the next Publish reuse the writable copy with zero extra allocation.
 // Call with the store's lock held.
 func (s *Store) MutateEntry(id string) *entry.Entry {
@@ -453,6 +455,8 @@ func (s *Store) MutateEntry(id string) *entry.Entry {
 		return nil
 	}
 	s.markColdDirtyLocked(id)
+	s.HydrateEntryEvidenceLocked(id)
+	e = s.S.Entries[id]
 	if s.publishedGen == 0 || e.Gen() > s.publishedGen {
 		return e
 	}
@@ -468,6 +472,7 @@ func (s *Store) PutNewEntry(e *entry.Entry) {
 	if s == nil || s.S == nil || e == nil || e.ID == "" {
 		return
 	}
+	s.deleteEvLazyKeyLocked(e.ID)
 	if s.publishedGen > 0 {
 		e.SetGen(s.publishedGen + 1)
 	}
@@ -482,6 +487,8 @@ func (s *Store) MutateGraph() *Graph {
 	if s == nil || s.S == nil {
 		return nil
 	}
+	_ = s.ensureLedgerLoadedLocked(LedgerDomainGraph)
+	s.MarkLedgerDirty(LedgerDomainGraph)
 	if s.S.Graph == nil {
 		s.S.Graph = &Graph{}
 		s.S.Graph.init()
@@ -529,6 +536,8 @@ func (s *Store) MutateProposals() []*Proposal {
 	if s == nil || s.S == nil {
 		return nil
 	}
+	_ = s.ensureLedgerLoadedLocked(LedgerDomainProposals)
+	s.MarkLedgerDirty(LedgerDomainProposals)
 	if s.publishedGen == 0 || s.proposalsGen > s.publishedGen {
 		return s.S.Proposals
 	}
@@ -637,6 +646,13 @@ func (s *State) ReadProjection(now time.Time) *State {
 		coldStore:               s.coldStore,
 		evSidecar:               s.evSidecar,
 		evLazy:                  s.evLazy,
+		graphHot:                s.graphHot,
+		latestFunnelDay:         s.latestFunnelDay,
+		latestFunnelToks:        maps.Clone(s.latestFunnelToks),
+		latestFunnelWarmed:      s.latestFunnelWarmed,
+		quoteHints:              s.quoteHints,
+		quoteHintsWarmed:        s.quoteHintsWarmed,
+		s3ReadIssues:            s.s3ReadIssues,
 	}
 	if len(s.Proposals) > 0 {
 		out.Proposals = s.Proposals[:len(s.Proposals):len(s.Proposals)]
@@ -754,6 +770,7 @@ func (s *State) ReadProjection(now time.Time) *State {
 			if r != nil {
 				rc := *r
 				rc.Counts = maps.Clone(r.Counts)
+				rc.RecordingByKind = CloneRecordingByKind(r.RecordingByKind)
 				rc.Notes = slices.Clone(r.Notes)
 				rc.Refusals = slices.Clone(r.Refusals)
 				if i < inlineFrom {
@@ -776,12 +793,13 @@ func (s *State) ReadProjection(now time.Time) *State {
 		out.Funnel = make(map[string]Funnel, len(s.Funnel))
 		for day, f := range s.Funnel {
 			out.Funnel[day] = Funnel{
-				Chats:      maps.Clone(f.Chats),
-				Tokens:     maps.Clone(f.Tokens),
-				Admitted:   f.Admitted,
-				Sources:    maps.Clone(f.Sources),
-				Tiers:      maps.Clone(f.Tiers),
-				TierTokens: maps.Clone(f.TierTokens),
+				Chats:          maps.Clone(f.Chats),
+				Tokens:         maps.Clone(f.Tokens),
+				Admitted:       f.Admitted,
+				Sources:        maps.Clone(f.Sources),
+				RecordingKinds: maps.Clone(f.RecordingKinds),
+				Tiers:          maps.Clone(f.Tiers),
+				TierTokens:     maps.Clone(f.TierTokens),
 			}
 		}
 	}
@@ -841,6 +859,9 @@ func (s *State) ReadProjection(now time.Time) *State {
 		}
 	}
 	out.init(now)
+	if s.Graph == nil && s.graphHot != nil {
+		out.Graph = nil
+	}
 	return out
 }
 

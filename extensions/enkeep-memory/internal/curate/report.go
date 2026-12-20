@@ -84,6 +84,34 @@ func (c *Curator) dailyReport(day string, run *store.Run, f store.Funnel) string
 		}
 		b.WriteString("\n")
 	}
+	if kinds := orderedRecordingKinds(run.RecordingByKind); len(kinds) > 0 {
+		b.WriteString("\n### 录音按类型统计\n\n| 类型 | 扫描 | 准入 | 摘要 | 通过 | 标记 | 拒绝 | 拒绝原因 |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+		for _, k := range kinds {
+			st := run.RecordingByKind[k]
+			if st == nil {
+				continue
+			}
+			var codeParts []string
+			seenCode := map[string]bool{}
+			for _, cCode := range verify.RejectCodes {
+				if n := st.RejectByCode[cCode]; n > 0 {
+					codeParts = append(codeParts, fmt.Sprintf("%s %d", cCode, n))
+					seenCode[cCode] = true
+				}
+			}
+			for _, cCode := range sortedKeys(st.RejectByCode) {
+				if !seenCode[cCode] && st.RejectByCode[cCode] > 0 {
+					codeParts = append(codeParts, fmt.Sprintf("%s %d", cCode, st.RejectByCode[cCode]))
+				}
+			}
+			codeCell := "-"
+			if len(codeParts) > 0 {
+				codeCell = strings.Join(codeParts, ", ")
+			}
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d | %d | %s |\n",
+				k, st.Scanned, st.Admitted, st.Digested, st.Passed, st.Flagged, st.Rejected, codeCell)
+		}
+	}
 	for _, n := range run.Notes {
 		fmt.Fprintf(&b, "\n- %s", n)
 	}
@@ -174,12 +202,16 @@ func (c *Curator) weeklyReport(week string, days []string, run *store.Run, findi
 	fmt.Fprintf(&b, "| 做事方式 | 固定 %d | 偶现 %d、反复 %d | 休眠 %d |\n", count(store.Practice, "established"), count(store.Practice, "observed"), count(store.Practice, "recurring"), count(store.Practice, "dormant"))
 	fmt.Fprintf(&b, "| 知识 | %d | %d | 被取代 %d |\n", count(store.Knowledge, "active"), count(store.Knowledge, "candidate"), count(store.Knowledge, "superseded"))
 	active := 0
-	for _, a := range c.St.S.Graph.Assertions {
-		if a.Status == "active" {
-			active++
+	nodeCount := 0
+	if c.St.S.Graph != nil {
+		nodeCount = len(c.St.S.Graph.Nodes)
+		for _, a := range c.St.S.Graph.Assertions {
+			if a.Status == "active" {
+				active++
+			}
 		}
 	}
-	fmt.Fprintf(&b, "\n图谱：节点 %d，有效关系 %d，本周变旧 %d。\n", len(c.St.S.Graph.Nodes), active, run.Counts["graph_staled"])
+	fmt.Fprintf(&b, "\n图谱：节点 %d，有效关系 %d，本周变旧 %d。\n", nodeCount, active, run.Counts["graph_staled"])
 	fmt.Fprintf(&b, "\n本周合并 %d 条重复；新提议：记录 %d、矛盾 %d、图谱合并 %d、别名 %d、成员 %d、暂停项目 %d；自动合入 %d；过期 %d。\n",
 		run.Counts["merged"], run.Counts["proposal_pin_fact"]+run.Counts["proposal_pin_practice"]+run.Counts["proposal_pin_knowledge"],
 		run.Counts["proposal_item_conflict"], run.Counts["proposal_graph_merge"], run.Counts["proposal_remove_alias"],
