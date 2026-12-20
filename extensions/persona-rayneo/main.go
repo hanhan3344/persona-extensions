@@ -77,6 +77,7 @@ func (s *importer) initialize(_ context.Context, in *ext.Init, host *ext.Hub) (m
 	if err := s.startOfficial(time.Now()); err != nil {
 		return nil, err
 	}
+	s.recordDigestStart()
 	// Historical backfill is deliberately not started during extension
 	// initialization. It can occupy the shared model runner for many minutes
 	// and make a foreground assistant turn appear interrupted. The explicit
@@ -142,6 +143,9 @@ func (s *importer) render(_ context.Context, r *ext.UIRequest) (*wire.View, erro
 	if s.cfg.Gateway || s.portal.client != nil {
 		sections[0].Title = "设备转写"
 		sections = append([]wire.Section{s.gatewaySection(r)}, sections...)
+	}
+	if section, ok := s.recordDigestSection(r); ok {
+		sections = append(sections, section)
 	}
 	if len(controls) > 0 {
 		sections = append(sections, wire.Section{Items: controls})
