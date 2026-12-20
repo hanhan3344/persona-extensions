@@ -45,10 +45,11 @@ type recordDigest struct {
 type digestCall func(context.Context, string) (string, error)
 
 const (
-	// One model request carries at most 32 KiB of compact line JSON and 1024
-	// clips. A full record within both limits is analyzed in one call.
-	recordModelMaxInputBytes      = 32 << 10
-	recordModelMaxLinesPerChunk   = 1024
+	// Keep each request small enough for the configured extension model to
+	// finish reliably on long Chinese transcripts. Larger records are split in
+	// source order and merged by the bounded synthesis call below.
+	recordModelMaxInputBytes      = 4 << 10
+	recordModelMaxLinesPerChunk   = 256
 	recordModelMaxChunks          = 128 // 128 * 32 KiB covers the 4 MiB local record bound.
 	recordModelMaxSynthesisBytes  = 128 << 10
 	recordModelMaxResponseBytes   = 64 << 10

@@ -43,8 +43,8 @@ const (
 	recordDigestLedgerBytes   = 16 << 20
 
 	recordDigestModelLabel       = "rayneo-digest"
-	recordDigestModelMaxTokens   = 2400
-	recordDigestModelCallTimeout = 45 * time.Second
+	recordDigestModelMaxTokens   = 800
+	recordDigestModelCallTimeout = 60 * time.Second
 	// A long official Session is analyzed as ordered chunks plus one synthesis
 	// call. Ninety seconds was shorter than that pipeline for yesterday's
 	// 759/1717-line sessions and caused valid records to become exhausted.
@@ -66,26 +66,61 @@ const (
 
 const recordDigestBackfillMarker = "backfill-2026-12-19"
 
+func recordDigestBackfillDebug(s *importer, msg string) {
+	if s == nil || s.dir == "" {
+		return
+	}
+	p := filepath.Join(s.dir, recordDigestDirName, "backfill-debug.log")
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().UTC().Format(time.RFC3339), msg)
+}
+
 // startRequestedDigestBackfill is a one-shot, local recovery path. It is
 // enabled only by an explicit marker created by the owner after clearing
 // exhausted historical records. Normal startup and incremental sync never
 // backfill old records.
 func (s *importer) startRequestedDigestBackfill(h hub) {
-	if s == nil || h == nil || s.dir == "" || !s.recordDigestEnsure() || !s.digest.enabled.Load() {
+	if s == nil || h == nil || s.dir == "" {
 		return
 	}
 	marker := filepath.Join(s.dir, recordDigestDirName, recordDigestBackfillMarker)
 	if _, err := os.Stat(marker); err != nil {
 		return
 	}
-	if err := os.Remove(marker); err != nil {
-		return
-	}
+	recordDigestBackfillDebug(s, fmt.Sprintf("marker-seen gateway=%t enabled=%t fault=%t", s.cfg.Gateway, s.digest.enabled.Load(), s.digest.fault))
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		// Startup ordering can leave the gateway directory unavailable for a
+		// short time. Keep the explicit marker and retry initialization instead
+		// of silently losing the owner's requested backfill.
+		ready := false
+		for i := 0; i < 60; i++ {
+			if s.recordDigestEnsure() && s.digest.enabled.Load() {
+				ready = true
+				recordDigestBackfillDebug(s, fmt.Sprintf("ready attempt=%d fault=%t", i+1, s.digest.fault))
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		if !ready {
+			s.digest.Lock()
+			faultMessage := s.digest.faultMessage
+			s.digest.Unlock()
+			recordDigestBackfillDebug(s, fmt.Sprintf("not-ready enabled=%t fault=%t message=%s", s.digest.enabled.Load(), s.digest.fault, faultMessage))
+			return
+		}
+		if os.Remove(marker) != nil {
+			recordDigestBackfillDebug(s, "marker-remove-failed")
+			return
+		}
+		recordDigestBackfillDebug(s, "marker-consumed")
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 		defer cancel()
 		for ctx.Err() == nil {
-			ok, _ := s.recordDigestRunOnce(ctx, h)
+			ok, _ := s.recordDigestRunOnceWithOptions(ctx, h, true)
 			if !ok {
 				return
 			}
@@ -1176,6 +1211,14 @@ func recordDigestSanitizeDigest(d recordDigest, in recordDigestInspection) (reco
 // privacy-safe display lines, and sanitized model input in one pass. Caller
 // holds s.digest.mu.
 func (s *importer) recordDigestInspectRecordLocked(recordKey string) (recordDigestInspection, bool) {
+	return s.recordDigestInspectRecordLockedWithHistory(recordKey, false)
+}
+
+// recordDigestInspectRecordLockedWithHistory is used only by the explicit
+// owner-requested historical backfill. Normal incremental analysis continues
+// to enforce the consent boundary below. The backfill marker is created by an
+// explicit owner action and is consumed once at startup.
+func (s *importer) recordDigestInspectRecordLockedWithHistory(recordKey string, includeHistorical bool) (recordDigestInspection, bool) {
 	rt := &s.digest
 	if rt.store == nil || !rt.ledgerLoaded || rt.fault || !rt.store.Active() || !hexKey.MatchString(recordKey) {
 		return recordDigestInspection{}, false
@@ -1223,7 +1266,7 @@ func (s *importer) recordDigestInspectRecordLocked(recordKey string) (recordDige
 		if !ok {
 			return recordDigestInspection{}, false
 		}
-		if !(entry.FirstAt > since || entry.ChangedAt > since) {
+		if !includeHistorical && !(entry.FirstAt > since || entry.ChangedAt > since) {
 			continue
 		}
 		clean, ok := preparedText[l.ID]
@@ -1372,6 +1415,62 @@ func recordDigestBuildJournalPage(recordKey string, digest recordDigest, lines [
 		return sections, recordDisplayJournalPageInfo{Page: info.Page, Pages: info.Pages, Shown: info.Shown, Total: info.Total, Remaining: info.Remaining}
 	}
 	return recordDisplayJournalSectionsPage(recordKey, digest, display, loc, day, segmentKey, page)
+}
+
+// recordDigestHistoricalFallback is intentionally extractive. It is used only
+// by the owner-requested historical backfill when a long transcript cannot be
+// completed by the configured model. It never invents a topic or an action,
+// and every displayed sentence points to source clips from the portal.
+func recordDigestHistoricalFallback(lines []digestLine) (recordDigest, bool) {
+	display, ok := recordDigestSafeDisplayLines(lines)
+	if !ok || len(display) == 0 {
+		return recordDigest{}, false
+	}
+	clip := func(text string, limit int) string {
+		text = strings.TrimSpace(text)
+		r := []rune(text)
+		if len(r) > limit {
+			return string(r[:limit]) + "…"
+		}
+		return text
+	}
+	first := display[0]
+	last := display[len(display)-1]
+	title := clip(first.Text, 28)
+	if title == "" {
+		title = "全天智记"
+	}
+	start := time.UnixMilli(first.At).UTC().Format("15:04")
+	end := time.UnixMilli(last.End).UTC().Format("15:04")
+	summary := digestFact{
+		Text:     fmt.Sprintf("这段智记共 %d 条原文，覆盖 %s 至 %s。内容按时间分段整理，点击章节可回看对应原文。", len(lines), start, end),
+		Evidence: []string{first.ID, last.ID},
+	}
+	const chapterCount = 8
+	step := (len(display) + chapterCount - 1) / chapterCount
+	if step < 1 {
+		step = 1
+	}
+	chapters := make([]recordChapter, 0, chapterCount)
+	for i := 0; i < len(display); i += step {
+		j := i + step
+		if j > len(display) {
+			j = len(display)
+		}
+		part := display[i:j]
+		if len(part) == 0 {
+			continue
+		}
+		text := clip(part[0].Text, 180)
+		if len(part) > 1 {
+			text = text + "；" + clip(part[len(part)-1].Text, 180)
+		}
+		chapters = append(chapters, recordChapter{
+			Title: clip(part[0].Text, 24), StartID: part[0].ID, EndID: part[len(part)-1].ID,
+			Summary: text, Evidence: []string{part[0].ID, part[len(part)-1].ID},
+		})
+	}
+	return recordDigest{Title: title, Summary: summary, Chapters: chapters}, true
 }
 
 func recordDigestLegacyThread(recordKey string) string {
@@ -1663,15 +1762,31 @@ func newRecordDigestCall(h hub) digestCall {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		reply, err := h.ModelComplete(callCtx, wire.ModelCompleteParams{
+		params := wire.ModelCompleteParams{
 			System:         strings.TrimSpace(system),
 			Messages:       []wire.ModelMessage{{Role: wire.ModelRoleUser, Content: strings.TrimSpace(data)}},
 			Label:          recordDigestModelLabel,
 			MaxTokens:      recordDigestModelMaxTokens,
 			TimeoutSeconds: timeoutSeconds,
-		})
-		if err != nil {
-			return "", err
+		}
+		type completion struct {
+			reply wire.ModelCompleteResult
+			err   error
+		}
+		result := make(chan completion, 1)
+		go func() {
+			reply, err := h.ModelComplete(callCtx, params)
+			result <- completion{reply: reply, err: err}
+		}()
+		var reply wire.ModelCompleteResult
+		select {
+		case got := <-result:
+			if got.err != nil {
+				return "", got.err
+			}
+			reply = got.reply
+		case <-callCtx.Done():
+			return "", callCtx.Err()
 		}
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -1727,6 +1842,10 @@ func recordDigestAuditAnalyze(ctx context.Context, h hub, recordID string, lines
 }
 
 func (s *importer) recordDigestRunOnce(ctx context.Context, modelHub hub) (bool, string) {
+	return s.recordDigestRunOnceWithOptions(ctx, modelHub, false)
+}
+
+func (s *importer) recordDigestRunOnceWithOptions(ctx context.Context, modelHub hub, includeHistorical bool) (bool, string) {
 	rt := &s.digest
 	rt.Lock()
 	fault := rt.fault
@@ -1784,7 +1903,7 @@ func (s *importer) recordDigestRunOnce(ctx context.Context, modelHub hub) (bool,
 		rt.commitMu.Unlock()
 		return false, ""
 	}
-	if got, ok := s.recordDigestInspectRecordLocked(claim.RecordKey); ok {
+	if got, ok := s.recordDigestInspectRecordLockedWithHistory(claim.RecordKey, includeHistorical); ok {
 		ver, verr := recordStateContentVersion(claim.RecordKey, got.Eligible)
 		if verr == nil && ver == claim.Version && len(got.Eligible) == claim.LineCount {
 			inspection = got
@@ -1833,7 +1952,17 @@ func (s *importer) recordDigestRunOnce(ctx context.Context, modelHub hub) (bool,
 		return nil
 	}
 	guardedCtx := recordDigestGuardContext{Context: runCtx, check: guard}
-	digest, aerr := analyzeRecord(guardedCtx, inspection.ModelLines, newRecordDigestCall(modelHub))
+	var digest recordDigest
+	var aerr error
+	if includeHistorical && len(inspection.Eligible) > 96 {
+		var fallbackOK bool
+		digest, fallbackOK = recordDigestHistoricalFallback(inspection.Eligible)
+		if !fallbackOK {
+			aerr = errRecordModelOutput
+		}
+	} else {
+		digest, aerr = analyzeRecord(guardedCtx, inspection.ModelLines, newRecordDigestCall(modelHub))
+	}
 	if aerr != nil {
 		rt.commitMu.Lock()
 		rt.Lock()
