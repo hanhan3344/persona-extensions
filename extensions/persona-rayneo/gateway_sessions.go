@@ -22,14 +22,17 @@ func gatewaySessions(groups []segment) []segment {
 		i, ok := bySession[session]
 		if !ok {
 			merged := makeSegment(append([]line(nil), g.Lines...))
-			merged.Key = hashID("rayneo-gateway-session/" + session)
+			// Keep the portal Session as the view key. The digest ledger uses the
+			// same native Session key, so the timeline can attach the local
+			// semantic digest and still navigate the complete raw transcript.
+			merged.Key = session
 			bySession[session] = len(out)
 			out = append(out, merged)
 			continue
 		}
 		mergedLines := append(append([]line(nil), out[i].Lines...), g.Lines...)
 		merged := makeSegment(mergedLines)
-		merged.Key = hashID("rayneo-gateway-session/" + session)
+		merged.Key = session
 		out[i] = merged
 	}
 	return out
