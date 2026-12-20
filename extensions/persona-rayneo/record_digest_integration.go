@@ -2422,21 +2422,14 @@ func (s *importer) recordDigestAction(ctx context.Context, r *ext.UIRequest) (*w
 		} else {
 			modelHub = s.host
 		}
-		refreshHub := r.Hub
-		// Never keep the foreground UI action waiting for a model call. The
-		// previous synchronous path made a long record compete with the main
-		// assistant turn and was a direct contributor to repeated interruption
-		// notices. The worker owns its context and invalidates the journal when
-		// the result is ready.
-		go func(h hub, refresh *ext.Hub) {
-			workCtx, cancel := context.WithTimeout(context.Background(), recordDigestOverallTimeout)
-			defer cancel()
-			ok, _ := s.recordDigestRunOnce(workCtx, h)
-			if ok && refresh != nil && s.timelineActive {
-				_ = refresh.Invalidate("journal")
-			}
-		}(modelHub, refreshHub)
-		return &wire.ActionResult{Toast: "已提交后台摘要任务，页面不会等待模型；完成后自动刷新智记。"}, nil
+		ok, note := s.recordDigestRunOnce(ctx, modelHub)
+		if ok && r.Hub != nil && s.timelineActive {
+			_ = r.Hub.Invalidate("journal")
+		}
+		if note == "" {
+			note = "当前没有到时的待生成摘要（内容变化后需静默 15 分钟；持续变化满 60 分钟可生成阶段摘要）。"
+		}
+		return &wire.ActionResult{Toast: note}, nil
 	case "record_digest_trial":
 		return s.recordDigestTrialAction(ctx, r)
 	default:
