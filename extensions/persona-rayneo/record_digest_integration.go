@@ -1201,9 +1201,13 @@ func recordDigestSanitizeDigest(d recordDigest, in recordDigestInspection) (reco
 	out.Decisions = addList(d.Decisions)
 	out.Followups = addList(d.Followups)
 	if len(d.Chapters) > 0 {
-		if chapters, ok := recordDigestSanitizeChapters(d.Chapters, in); ok {
-			out.Chapters = chapters
+		chapters, ok := recordDigestSanitizeChapters(d.Chapters, in)
+		if !ok {
+			// Never silently turn a chapterized result into a chapterless one.
+			// Callers can retry or use the deterministic historical fallback.
+			return recordDigest{}, false
 		}
+		out.Chapters = chapters
 	}
 	return out, true
 }
@@ -1699,12 +1703,18 @@ func recordDigestLocalChapter(lines []digestLine, from, to int) recordChapter {
 		selected = append(selected, best)
 	}
 	sort.Ints(selected)
-	evidence := []string{lines[from].ID}
+	// Evidence is emitted in source order. The previous implementation added
+	// the range end before representative interior clips, which violated the
+	// chapter contract and caused otherwise safe long-session chapters to be
+	// discarded by the display sanitizer.
+	evidenceIdx := append([]int{from}, selected...)
 	if to-1 != from {
-		evidence = append(evidence, lines[to-1].ID)
+		evidenceIdx = append(evidenceIdx, to-1)
 	}
-	for _, i := range selected {
-		if !slices.Contains(evidence, lines[i].ID) {
+	slices.Sort(evidenceIdx)
+	evidence := make([]string, 0, len(evidenceIdx))
+	for _, i := range evidenceIdx {
+		if len(evidence) == 0 || evidence[len(evidence)-1] != lines[i].ID {
 			evidence = append(evidence, lines[i].ID)
 		}
 	}

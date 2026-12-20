@@ -152,6 +152,8 @@ func (s *importer) render(_ context.Context, r *ext.UIRequest) (*wire.View, erro
 
 func (s *importer) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, error) {
 	switch {
+	case strings.HasPrefix(r.Action, "record_digest_"):
+		return s.recordDigestAction(ctx, r)
 	case r.Action == "gateway_check" || r.Action == "gateway_sync":
 		return s.gatewayAction(ctx, r)
 	case r.Action == "gateway_preview":
