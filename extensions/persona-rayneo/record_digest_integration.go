@@ -71,7 +71,7 @@ const recordDigestBackfillMarker = "backfill-2026-12-19"
 // exhausted historical records. Normal startup and incremental sync never
 // backfill old records.
 func (s *importer) startRequestedDigestBackfill(h hub) {
-	if s == nil || h == nil || s.dir == "" || !s.recordDigestConfigured() {
+	if s == nil || h == nil || s.dir == "" || !s.recordDigestEnsure() || !s.digest.enabled.Load() {
 		return
 	}
 	marker := filepath.Join(s.dir, recordDigestDirName, recordDigestBackfillMarker)
