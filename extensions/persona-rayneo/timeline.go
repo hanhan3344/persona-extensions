@@ -21,10 +21,11 @@ type readerState struct {
 	Expanded       bool   `json:",omitempty"`
 	Start          int    `json:",omitempty"`
 	ListPage       int    `json:",omitempty"`
+	DigestPage     int    `json:",omitempty"`
 }
 
 func (st readerState) valid() bool {
-	if st.Start < 0 || st.Start > 1000000 || st.ListPage < 0 || st.ListPage > 100000 || st.Page < 0 || st.Page > 100000 || st.Offset < 0 || st.Offset > 1000000 {
+	if st.Start < 0 || st.Start > 1000000 || st.ListPage < 0 || st.ListPage > 100000 || st.DigestPage < 0 || st.DigestPage > 100000 || st.Page < 0 || st.Page > 100000 || st.Offset < 0 || st.Offset > 1000000 {
 		return false
 	}
 	if st.Key != "" && !hexKey.MatchString(st.Key) {
@@ -212,6 +213,16 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		} else if a != "prev" {
 			st.Page = min(st.Page+1, 100000)
 		}
+	case "digest_next", "digest_prev":
+		if st.Key == "" || st.Mode != "" && st.Mode != "chapters" {
+			return nil, invalidPage()
+		}
+		if a == "digest_next" {
+			st.DigestPage = min(st.DigestPage+1, 100000)
+		} else if st.DigestPage > 0 {
+			st.DigestPage--
+		}
+		a = ""
 	case "tab", "chapter", "collapse", "expand":
 		if st.Key == "" || !st.navigate(a, r.Values) {
 			return nil, invalidPage()
@@ -244,6 +255,14 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 	groups, e := s.readerDay(d)
 	if e != nil || base != s.readerArchive() {
 		return nil, invalidPage()
+	}
+	// The official memory portal supplies a stable Session for every clip.
+	// Gateway records must be shown at that native session granularity. The
+	// five-minute episode split remains useful for device-only timelines and
+	// internal processing, but it made one official all-day record appear as
+	// several unrelated cards.
+	if s.cfg.Gateway {
+		groups = gatewaySessions(groups)
 	}
 	if st.Mode == "manage" && st.Key == "" {
 		v.Title = "时间线管理"
@@ -349,11 +368,25 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 			g.topics = g.chapters()
 			episodeHeader(v, g, z, st, warning)
 			if st.Mode == "chapters" {
-				if err := chapterStream(v, g, z, &st); err != nil {
+				if s.cfg.Gateway {
+					if digestSections := s.recordDigestJournalSections(r, &st, g, groups); len(digestSections) > 0 {
+						v.Sections = append(v.Sections, digestSections...)
+					} else if err := chapterStream(v, g, z, &st); err != nil {
+						return nil, err
+					}
+				} else if err := chapterStream(v, g, z, &st); err != nil {
 					return nil, err
 				}
 			} else {
-				summaryStream(v, g, &st)
+				if s.cfg.Gateway {
+					if digestSections := s.recordDigestJournalSections(r, &st, g, groups); len(digestSections) > 0 {
+						v.Sections = append(v.Sections, digestSections...)
+					} else {
+						summaryStream(v, g, &st)
+					}
+				} else {
+					summaryStream(v, g, &st)
+				}
 				if !s.cfg.Gateway {
 					var options []wire.Component
 					if canModel {
