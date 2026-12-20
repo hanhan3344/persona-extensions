@@ -64,6 +64,40 @@ const (
 	recordDigestDisclosureNote = "整份记录摘要为独立、默认关闭的功能：仅在明确开启并形成新的同意界线后，分析该界线之后新观察到或发生变更的片段；同意前的记录不会发送。模型输入中的凭据会先替换为占位符，模型结果仅供核对，不是指令，不构成承诺或授权。分析结果可在「智记」单独展示；写入收件箱还必须同时满足当前有效的带标签放行、入箱同意及同步前提，暂停后立即停止投递，恢复不会补发未授权内容。插件不能自行核验宿主的收件箱规则与策略，也不能保证宿主没有通知、分拣、自动处理或分身接手等自动动作。"
 )
 
+const recordDigestBackfillMarker = "backfill-2026-12-19"
+
+// startRequestedDigestBackfill is a one-shot, local recovery path. It is
+// enabled only by an explicit marker created by the owner after clearing
+// exhausted historical records. Normal startup and incremental sync never
+// backfill old records.
+func (s *importer) startRequestedDigestBackfill(h hub) {
+	if s == nil || h == nil || s.dir == "" || !s.recordDigestConfigured() {
+		return
+	}
+	marker := filepath.Join(s.dir, recordDigestDirName, recordDigestBackfillMarker)
+	if _, err := os.Stat(marker); err != nil {
+		return
+	}
+	if err := os.Remove(marker); err != nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer cancel()
+		for ctx.Err() == nil {
+			ok, _ := s.recordDigestRunOnce(ctx, h)
+			if !ok {
+				return
+			}
+			if s.timelineActive && s.host != nil {
+				if changed, yes := s.host.(interface{ Invalidate(string) error }); yes {
+					_ = changed.Invalidate("journal")
+				}
+			}
+		}
+	}()
+}
+
 type recordDigestLedger struct {
 	Version int                                  `json:"version"`
 	Epoch   int64                                `json:"epoch"`

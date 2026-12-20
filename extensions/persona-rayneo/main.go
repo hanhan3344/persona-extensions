@@ -77,6 +77,7 @@ func (s *importer) initialize(_ context.Context, in *ext.Init, host *ext.Hub) (m
 	if err := s.startOfficial(time.Now()); err != nil {
 		return nil, err
 	}
+	s.startRequestedDigestBackfill(host)
 	return nil, nil
 }
 
