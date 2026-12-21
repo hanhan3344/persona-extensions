@@ -45,7 +45,7 @@ const (
 	recordDigestLedgerBytes   = 16 << 20
 
 	recordDigestModelLabel       = "rayneo-digest"
-	recordDigestModelMaxTokens   = 4096
+	recordDigestModelMaxTokens   = 8192
 	recordDigestModelCallTimeout = 90 * time.Second
 	recordDigestOverallTimeout   = 240 * time.Second
 

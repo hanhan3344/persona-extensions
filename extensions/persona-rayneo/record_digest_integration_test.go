@@ -671,41 +671,104 @@ func TestRecordDigestIntegrationPrivacyAndMixedEvidenceBothRoutes(t *testing.T) 
 }
 
 func TestRecordDigestIntegrationDayListReadsStoredTitles(t *testing.T) {
-	for _, withChapters := range []bool{false, true} {
-		t.Run(fmt.Sprintf("chapters=%t", withChapters), func(t *testing.T) {
+	for _, count := range []int{0, 1, 2} {
+		t.Run(fmt.Sprintf("chaptered=%d", count), func(t *testing.T) {
 			s, hub, clock := rdDigestEnv(t)
 			day := todayInZone(zoneOf("Asia/Shanghai"))
 			s.portal.since = day.UnixMilli()
 			rdActivate(t, s)
 			clock.add(time.Second)
-			id, clips := rdNewRecord(t, s, "day-title", []string{"先核对时间。", "回归测试结果已整理。"}, day.Add(10*time.Hour))
+			digests := make(map[string]recordDigest)
+			var ids []string
+			for i := 0; i < max(1, count); i++ {
+				id, clips := rdNewRecord(t, s, fmt.Sprintf("day-title-%d", i), []string{"先核对时间。", "回归测试结果已整理。"}, day.Add(time.Duration(10+i)*time.Hour))
+				keys := []string{clips[0].Key, clips[1].Key}
+				d := recordDigest{Title: fmt.Sprintf("版本验收进度%d", i+1), Summary: digestFact{Text: "已整理回归测试结果。", Evidence: keys}}
+				if count > 0 {
+					d.Chapters = []recordChapter{{Title: "回归测试", Summary: d.Summary.Text, StartID: keys[0], EndID: keys[1], Evidence: keys}}
+				}
+				digests[id] = d
+				ids = append(ids, id)
+			}
 			rdObserve(t, s)
 			clock.add(16 * time.Minute)
-			keys := []string{clips[0].Key, clips[1].Key}
-			d := recordDigest{Title: "版本验收进度", Summary: digestFact{Text: "已整理回归测试结果。", Evidence: keys}}
-			if withChapters {
-				d.Chapters = []recordChapter{{Title: "回归测试", Summary: d.Summary.Text, StartID: keys[0], EndID: keys[1], Evidence: keys}}
-			}
 			store := s.digest.store
-			recordStateTestComplete(t, store, recordStateTestClaim(t, store), d)
+			for range digests {
+				claim := recordStateTestClaim(t, store)
+				recordStateTestComplete(t, store, claim, digests[claim.RecordKey])
+			}
 
-			v := journalCall(t, s, "android", "", "date", map[string]string{"date": day.Format(time.DateOnly)})
-			if len(v.Sections) < 2 || v.Sections[len(v.Sections)-1].Key != "manage" {
-				t.Fatal("missing day list or trailing management section")
-			}
-			// Check the original session row, not a duplicate title in the timeline.
-			row := rdButtonByKey(v, timeKey(id, 0)+"-topic")
-			if row == nil || row.Title != d.Title {
-				t.Fatalf("session row missing stored title: %+v", row)
-			}
-			hasTimeline := slices.ContainsFunc(v.Sections, func(sec wire.Section) bool { return sec.Title == "智记时间线" })
-			if hasTimeline != withChapters {
-				t.Fatalf("timeline visible=%t, want %t", hasTimeline, withChapters)
-			}
-			if hub.callCount() != 0 {
-				t.Fatalf("browsing the day list made %d model calls", hub.callCount())
+			for _, platform := range []string{"android", "web", "ios", "mac"} {
+				t.Run(platform, func(t *testing.T) {
+					// journalCall checks wire.CheckView and the serialized view.
+					v := journalCall(t, s, platform, "", "", nil)
+					if len(v.Sections) < 2 || v.Sections[len(v.Sections)-1].Key != "manage" {
+						t.Fatal("missing day list or trailing management section")
+					}
+					for i, id := range ids {
+						want := digests[id].Title
+						if platform != "android" {
+							want = fmt.Sprintf("%02d:00    %s", 10+i, want)
+						}
+						row := rdButtonByKey(v, timeKey(id, i)+"-topic")
+						if row == nil || row.Title != want {
+							t.Fatalf("missing original session row titled %q", want)
+						}
+					}
+					if hub.callCount() != 0 {
+						t.Fatalf("browsing the day list made %d model calls", hub.callCount())
+					}
+					head := slices.IndexFunc(v.Sections, func(sec wire.Section) bool { return sec.Title == "智记时间线" })
+					if count == 0 {
+						if head != -1 {
+							t.Fatal("unexpected timeline without chapters")
+						}
+						return
+					}
+					if head < 0 || head+2 != len(v.Sections)-1 || len(v.Sections[head].Items) != 1 || v.Sections[head].Items[0].Text == "" {
+						t.Fatal("missing timeline header, note or day section before management")
+					}
+					items := v.Sections[head+1].Items
+					if len(items) != 2*count {
+						t.Fatalf("timeline has %d items, want %d time/card pairs", len(items), count)
+					}
+					for i := 0; i < len(items); i += 2 {
+						stamp, card := items[i], items[i+1]
+						if stamp.Type != "text" || stamp.Text == "" || !strings.HasSuffix(stamp.Key, "-time") ||
+							card.Type != "row" || !strings.HasSuffix(card.Key, "-row") || card.Badge != nil ||
+							card.Action == nil || card.Action.ID != "detail" || !strings.Contains(card.Subtitle, "1 章") ||
+							card.Title != digests[ids[i/2]].Title {
+							t.Fatalf("damaged timeline pair %d: %q, %q, %q", i/2, stamp.Text, card.Title, card.Subtitle)
+						}
+						t.Logf("%s | %s | %s | %s | action=%s | model calls=%d", v.Sections[head].Title, stamp.Text, card.Title, card.Subtitle, card.Action.ID, hub.callCount())
+					}
+				})
 			}
 		})
+	}
+}
+
+func TestRecordDigestModelCallBudget(t *testing.T) {
+	hub := &rdModelHub{reply: func(_ int, p wire.ModelCompleteParams) (string, error) {
+		if p.MaxTokens != 8192 || p.TimeoutSeconds != 90 {
+			t.Fatalf("model request budget: tokens=%d, timeout=%d", p.MaxTokens, p.TimeoutSeconds)
+		}
+		return "{}", nil
+	}}
+	if _, err := newRecordDigestCall(hub)(t.Context(), recordModelInstructions+recordModelDataMarker+"{}"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFitJournalTopicWithoutBadge(t *testing.T) {
+	v := &wire.View{Filter: &wire.Filter{}, Sections: []wire.Section{{Items: []wire.Component{
+		{Type: "text", Key: "session-time", Text: "10:00"},
+		{Type: "row", Key: "session-topic", Title: "验收", Subtitle: "2 条原文", Action: nav("detail", "会话详情", readerState{})},
+	}}}}
+	fitJournal(v, "web")
+	items := v.Sections[0].Items
+	if len(items) != 1 || items[0].Title != "10:00    验收" || items[0].Subtitle != "2 条原文" {
+		t.Fatal("badge-free day topic did not retain its title and subtitle")
 	}
 }
 
@@ -1420,7 +1483,7 @@ func TestRecordDigestIntegrationManifestDisclosureAndGates(t *testing.T) {
 		t.Fatalf("active section controls wrong: %+v", sec)
 	}
 	text := allText(&wire.View{Sections: []wire.Section{sec}})
-	for _, want := range []string{"15 分钟", "60 分钟", "单次调用超时 90 秒", "单次整体上限 240 秒", "MaxTokens=4096", "≤4096 片段", "16 MiB", "64 KiB", "≤80 字", "≤2000 字", "≤64 条"} {
+	for _, want := range []string{"15 分钟", "60 分钟", "单次调用超时 90 秒", "单次整体上限 240 秒", "MaxTokens=8192", "≤4096 片段", "16 MiB", "64 KiB", "≤80 字", "≤2000 字", "≤64 条"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("active section missing limit %q", want)
 		}

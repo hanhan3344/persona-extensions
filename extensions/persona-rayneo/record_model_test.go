@@ -779,6 +779,9 @@ func TestRecordModelChapterPromptScopeAndChunkFallback(t *testing.T) {
 	if !strings.Contains(recordModelSynthesisInstructions, "mode=synthesis") || !strings.Contains(recordModelSynthesisInstructions, "最终汇总应当输出 chapters") {
 		t.Fatal("synthesis instructions do not request chapters")
 	}
+	if !strings.Contains(recordModelOutputRules, "1–4 个最具代表性的真实片段 ID") {
+		t.Fatal("missing concise evidence guidance")
+	}
 	chunkPrompt := recordModelChunkInstructions(1, 2)
 	if !strings.Contains(chunkPrompt, "mode=chunk") || !strings.Contains(chunkPrompt, "严禁输出 chapters") {
 		t.Fatalf("chunk instructions do not prohibit chapters: %q", chunkPrompt)
