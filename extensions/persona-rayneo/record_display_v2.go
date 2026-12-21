@@ -490,6 +490,7 @@ var recordDisplayV2GenericTerms = map[string]bool{
 // Mask generic phrases before extracting bigrams. Dropping just "问题" after
 // extraction would still let "进度问题" and "亮度问题" match on "度问".
 func recordDisplayV2TopicTerms(text string) map[string]bool {
+	text = recordModelTimeStripRe.ReplaceAllString(text, " ")
 	rs := []rune(strings.ToLower(text))
 	for i := 1; i < len(rs); i++ {
 		pair := string(rs[i-1 : i+1])

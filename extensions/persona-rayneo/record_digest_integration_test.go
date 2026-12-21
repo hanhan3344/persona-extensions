@@ -748,6 +748,104 @@ func TestRecordDigestIntegrationDayListReadsStoredTitles(t *testing.T) {
 	}
 }
 
+func TestRecordDigestIntegrationAlignModelChapters(t *testing.T) {
+	for _, tc := range []struct {
+		name, title, source, summary, want string
+	}{
+		{"date", "12月底讨论", "幕布亮度。", "核对幕布亮度。", "幕布亮度"},
+		{"unsupported", "环境优化", "幕布亮度。", "核对幕布亮度。", "幕布亮度"},
+		{"noise", "环境优化", "喂。", "喂。", ""},
+		{"blocked", "环境优化", "幕布亮度 https://example.org", "核对幕布亮度。", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, hub, clock := rdDigestEnv(t)
+			rdActivate(t, s)
+			clock.add(time.Second)
+			id, clips := rdNewRecord(t, s, "align", []string{"投影清晰度。", tc.source, "音响调试。"}, clock.now().Add(-20*time.Minute))
+			rdObserve(t, s)
+			clock.add(16 * time.Minute)
+			reply := recordModelWireDigest{Title: "场地验收", Summary: recordModelWireFact{Text: "核对投影和音响。", Evidence: []string{clips[0].Key, clips[2].Key}}}
+			for i, title := range []string{"投影效果", tc.title, "音响调试"} {
+				key := clips[i].Key
+				summary := clips[i].Text
+				if i == 1 {
+					summary = tc.summary
+				}
+				reply.Chapters = append(reply.Chapters, recordChapterWire{Title: title, Summary: summary, StartID: key, EndID: key, Evidence: []string{key}})
+			}
+			raw, err := json.Marshal(reply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hub.reply = func(int, wire.ModelCompleteParams) (string, error) { return string(raw), nil }
+			res := rdRunAction(t, s)
+			in, ok := s.recordDigestDisplayInputFor(id)
+			if !ok || hub.callCount() != 1 || in.Digest.Title != reply.Title || in.Digest.Summary.Text != reply.Summary.Text {
+				t.Fatalf("record not preserved: %q", res.Toast)
+			}
+			stored := s.digest.store.EligibleResults()[0].Digest.Chapters
+			idx, order := recordDisplayV2LineIndex(in.Lines)
+			rendered := recordDisplayV2ResolveChapters(recordDigestV2DisplayChapters(in.Digest.Chapters, in.Lines), idx, order, recordDisplayV2ChapterEvidencePer)
+			if tc.want == "" {
+				if stored != nil || len(rendered) != 0 {
+					t.Fatal("unrepairable partition survived")
+				}
+				return
+			}
+			if len(stored) != 3 || len(rendered) != 3 {
+				t.Fatalf("stored=%d rendered=%d", len(stored), len(rendered))
+			}
+			for i, want := range []string{reply.Chapters[0].Title, tc.want, reply.Chapters[2].Title} {
+				if stored[i].Title != want || rendered[i].title != want || stored[i].Summary != reply.Chapters[i].Summary || !slices.Equal(stored[i].Evidence, reply.Chapters[i].Evidence) {
+					t.Fatalf("unexpected repair at chapter %d: %+v", i, stored[i])
+				}
+			}
+		})
+	}
+}
+
+func TestRecordDigestIntegrationAlignRedactedChapter(t *testing.T) {
+	s, hub, clock := rdDigestEnv(t)
+	rdActivate(t, s)
+	clock.add(time.Second)
+	id, clips := rdNewRecord(t, s, "redacted-middle", []string{
+		"喂。", "会议项目，短信验证码是 438291。", "幕布亮度。",
+	}, clock.now().Add(-20*time.Minute))
+	rdObserve(t, s)
+	clock.add(16 * time.Minute)
+	ev := []string{clips[2].Key}
+	reply := recordModelWireDigest{
+		Title: "场地验收", Summary: recordModelWireFact{Text: "核对幕布亮度。", Evidence: ev},
+		Chapters: []recordChapterWire{{Title: "会议项目", StartID: clips[0].Key, EndID: clips[2].Key, Summary: "核对幕布亮度。", Evidence: ev}},
+	}
+	raw, err := json.Marshal(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.reply = func(int, wire.ModelCompleteParams) (string, error) { return string(raw), nil }
+	res := rdRunAction(t, s)
+	in, ok := s.recordDigestDisplayInputFor(id)
+	if !ok || len(in.Lines) != 2 || len(in.Digest.Chapters) != 1 || in.Digest.Chapters[0].Title != "幕布亮度" {
+		t.Fatalf("expected repair using only safe clips: %q", res.Toast)
+	}
+}
+
+func TestRecordDigestAlignChapterPrivacy(t *testing.T) {
+	lines := integratedV2Lines(time.UnixMilli(1800000000000), 2)
+	lines[0].Text, lines[1].Text = "喂。", "幕布亮度。"
+	c := recordChapter{Title: "环境优化", StartID: lines[0].ID, EndID: lines[1].ID, Summary: "核对亮度。", Evidence: []string{lines[1].ID}}
+	in := recordDigestInspection{Eligible: lines, Safe: lines, Secrets: []string{"幕布亮度"}}
+	if got := recordDigestAlignDisplayChapters(recordDigest{Chapters: []recordChapter{c}}, in); got != nil {
+		t.Fatal("known secret used in replacement")
+	}
+	in.Secrets = nil
+	in.Safe = lines[1:]
+	c.StartID = lines[1].ID
+	if got := recordDigestAlignDisplayChapters(recordDigest{Chapters: []recordChapter{c}}, in); got != nil {
+		t.Fatal("missing claim boundary")
+	}
+}
+
 func TestRecordDigestIntegrationStoredSemanticChapters(t *testing.T) {
 	for _, count := range []int{4, 5, 7} {
 		t.Run(fmt.Sprintf("%d_chapters", count), func(t *testing.T) {
@@ -1294,6 +1392,77 @@ func TestRecordDigestIntegrationStoredFallbackMatchesDisplay(t *testing.T) {
 	}
 }
 
+func TestRecordDigestHistoricalFallbackQuotableEvidence(t *testing.T) {
+	lines := integratedV2Lines(time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC), 8)
+	lines[0].Text = "外链 https://example.org"
+	idx, _ := recordDisplayV2LineIndex(lines)
+	if idx[lines[0].ID].quotable {
+		t.Fatal("expected blocked fixture")
+	}
+	d, ok := recordDigestHistoricalFallback(lines)
+	if !ok || len(d.Chapters) == 0 {
+		t.Fatal("no fallback chapters")
+	}
+	check := func(ids []string) {
+		t.Helper()
+		if len(ids) == 0 {
+			t.Fatal("empty evidence")
+		}
+		for _, id := range ids {
+			if !idx[id].quotable {
+				t.Errorf("blocked evidence %q", id)
+			}
+		}
+	}
+	check(d.Summary.Evidence)
+	for _, c := range d.Chapters {
+		check(c.Evidence)
+		if strings.ContainsAny(c.Summary, ":：") {
+			t.Errorf("clock in chapter summary: %q", c.Summary)
+		}
+	}
+	in, ok := recordDigestV2DisplayInput(strings.Repeat("a", 64), d, lines, "2026-12-19", "")
+	sections, info := recordDisplayV2TimelineSectionsPage([]recordDisplayV2Input{in}, time.FixedZone("local", 8*3600), 1)
+	if !ok || len(sections) == 0 || info.Total != 1 {
+		t.Fatal("fallback missing from timeline")
+	}
+}
+
+func TestRecordDigestHistoricalFallbackBlockedChapter(t *testing.T) {
+	lines := integratedV2Lines(time.UnixMilli(1800000000000), 24)
+	for i := range lines {
+		if i < 12 {
+			lines[i].Text = "幕布亮度 https://example.org"
+		} else {
+			lines[i].Text = "音响调试。"
+		}
+	}
+	d, ok := recordDigestHistoricalFallback(lines)
+	idx, order := recordDisplayV2LineIndex(lines)
+	rendered := recordDisplayV2ResolveChapters(recordDigestV2DisplayChapters(d.Chapters, lines), idx, order, recordDisplayV2ChapterEvidencePer)
+	if !ok || len(rendered) != 2 || rendered[0].summary != nil || rendered[1].summary == nil {
+		t.Fatal("only the blocked chapter should have a placeholder")
+	}
+	if _, ok := recordDisplayV2ResolveFact(d.Summary, idx, 1); !ok || strings.Contains(d.Title+d.Summary.Text, "幕布") {
+		t.Fatal("record summary should be supported by the clean chapter alone")
+	}
+}
+
+func TestRecordDigestHistoricalFallbackNoQuotableEvidence(t *testing.T) {
+	lines := integratedV2Lines(time.UnixMilli(1800000000000), 2)
+	for i := range lines {
+		lines[i].Text = "幕布亮度 https://example.org"
+	}
+	idx, _ := recordDisplayV2LineIndex(lines)
+	d, ok := recordDigestHistoricalFallback(lines)
+	if !ok || len(d.Summary.Evidence) == 0 {
+		t.Fatal("missing fallback")
+	}
+	if _, ok := recordDisplayV2ResolveFact(d.Summary, idx, 1); ok {
+		t.Fatal("blocked quotes made the record visible")
+	}
+}
+
 func TestRecordDigestHistoricalFallbackRechecksNeutralText(t *testing.T) {
 	lines := []digestLine{{ID: "clip-1", Text: "同事负责方案。", At: 1767225660000, End: 1767225720000}}
 	d, ok := recordDigestHistoricalFallback(lines)
@@ -1628,7 +1797,7 @@ func TestRecordDigestIntegrationManifestDisclosureAndGates(t *testing.T) {
 	if meta.Version != expectedManifestVersion {
 		t.Fatalf("version=%q", meta.Version)
 	}
-	// Keep the original 16 keys in 0.7.40 so older binaries can still read
+	// Keep the original 16 keys in 0.7.41 so older binaries can still read
 	// the saved configuration after a rollback.
 	if len(meta.Configuration.Properties) != 16 {
 		t.Fatalf("configuration keys=%d want 16", len(meta.Configuration.Properties))

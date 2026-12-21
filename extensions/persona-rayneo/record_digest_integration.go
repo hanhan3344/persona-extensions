@@ -1363,6 +1363,79 @@ func recordDigestSafeDisplayLines(lines []digestLine) ([]digestLine, bool) {
 	return out, true
 }
 
+// The state store checks coverage against the complete claim. The journal
+// resolves headings against safe lines only, including after redaction.
+func recordDigestAlignDisplayChapters(d recordDigest, in recordDigestInspection) []recordChapter {
+	display, ok := recordDigestSafeDisplayLines(in.Safe)
+	if !ok || len(display) != len(in.Safe) {
+		return nil
+	}
+	candidate := recordDigestV2DisplayChapters(d.Chapters, in.Eligible)
+	if len(candidate) != len(d.Chapters) {
+		return nil
+	}
+	if len(display) != len(in.Eligible) {
+		// A forbidden clip inside a range is harmless, but a gap between
+		// ranges or at either boundary would invalidate the stored digest.
+		covered := 0
+		for _, c := range candidate {
+			covered += len(c.Lines)
+		}
+		if covered != len(in.Eligible) {
+			return nil
+		}
+		candidate = recordDigestV2DisplayChapters(d.Chapters, display)
+	}
+	idx, order := recordDisplayV2LineIndex(display)
+	for i, c := range candidate {
+		safeSummary := ""
+		if fact, ok := recordDisplayV2ResolveFact(c.Summary, idx, recordDisplayV2ChapterEvidencePer); ok {
+			safeSummary = fact.text
+		}
+		if title, ok := recordDisplayV2CleanText(c.Title, recordDisplayV2TitleRunes); ok && recordDisplayV2GroundedHeading(title, c.Lines, idx, safeSummary) {
+			continue
+		}
+		title := recordDigestReplacementHeading(c.Lines, idx, in)
+		if title == "" {
+			return nil
+		}
+		d.Chapters[i].Title = title
+		candidate[i].Title = title
+	}
+	if len(recordDisplayV2ResolveChapters(candidate, idx, order, recordDisplayV2ChapterEvidencePer)) != len(d.Chapters) {
+		return nil
+	}
+	aligned, ok := recordDigestSanitizeChapters(d.Chapters, in)
+	if !ok {
+		return nil
+	}
+	return aligned
+}
+
+// Prefer repeated phrases, breaking ties in source order. A replacement
+// must stand on its own even if the summary cannot be displayed.
+func recordDigestReplacementHeading(ids []string, idx map[string]recordDisplayV2Line, in recordDigestInspection) string {
+	phrases, _ := recordDigestRankLocalPhrases(len(ids), func(i int) string {
+		id := ids[i]
+		line := idx[id]
+		if !line.quotable || in.Forbidden[id] || recordDigestTextHasNeedle(line.text, in.Secrets) {
+			return ""
+		}
+		return line.text
+	})
+	for _, phrase := range phrases {
+		title, err := recordModelCheckOutputText(phrase.text, recordModelV2MaxChapterTitle, true, in.Secrets)
+		if err != nil || recordDigestTextHasNeedle(title, in.Needles) {
+			continue
+		}
+		source := ids[phrase.first : phrase.first+1]
+		if clean, ok := recordDisplayV2CleanText(title, recordDisplayV2TitleRunes); ok && recordDisplayV2GroundedHeading(clean, source, idx, "") {
+			return clean
+		}
+	}
+	return ""
+}
+
 func recordDigestBuildCard(recordKey string, digest recordDigest, lines []digestLine, rules string) (wire.ConnectorInboxThing, bool) {
 	display, ok := recordDigestSafeDisplayLines(lines)
 	if !ok {
@@ -1429,15 +1502,31 @@ func recordDigestHistoricalFallbackWithSecrets(lines []digestLine, secrets []str
 	if !ok || len(display) == 0 {
 		return recordDigest{}, false
 	}
-	chapters := recordDigestLocalSemanticChapters(display, secrets)
+	idx, order := recordDisplayV2LineIndex(display)
+	chapters := recordDigestLocalSemanticChapters(display, secrets, idx)
 	if len(chapters) == 0 {
 		return recordDigest{}, false
 	}
 	labels := make([]string, 0, len(chapters))
 	evidence := make([]string, 0, len(chapters)*2)
 	for _, chapter := range chapters {
-		labels = append(labels, chapter.Title)
-		evidence = append(evidence, chapter.Evidence...)
+		before := len(evidence)
+		for _, id := range chapter.Evidence {
+			if idx[id].quotable {
+				evidence = append(evidence, id)
+			}
+		}
+		// Do not use another chapter's clean quotes to support this label.
+		if len(evidence) > before {
+			labels = append(labels, chapter.Title)
+		}
+	}
+	if len(evidence) == 0 {
+		// Preserve the blocked evidence so the display still rejects the fact.
+		for _, chapter := range chapters {
+			labels = append(labels, chapter.Title)
+			evidence = append(evidence, chapter.Evidence...)
+		}
 	}
 	labels = recordDigestUniqueStrings(labels)
 	if len(labels) > 3 {
@@ -1458,7 +1547,6 @@ func recordDigestHistoricalFallbackWithSecrets(lines []digestLine, secrets []str
 	}
 	// A neutral time label is safe at record level but is not a grounded
 	// heading. Persist a partition only if the journal can render it intact.
-	idx, order := recordDisplayV2LineIndex(display)
 	candidate := recordDigestV2DisplayChapters(chapters, display)
 	if len(recordDisplayV2ResolveChapters(candidate, idx, order, recordDisplayV2ChapterEvidencePer)) != len(chapters) {
 		chapters = nil
@@ -1506,7 +1594,7 @@ func recordDigestLocalClip(text string, limit int) string {
 // These phrases are used for labels only. The model's more conservative term
 // extractor remains the source for similarity scoring.
 func recordDigestLocalPhrases(text string) []string {
-	text = recordModelTimeStripRe.ReplaceAllString(text, "")
+	text = recordModelTimeStripRe.ReplaceAllString(text, " ")
 	localStop := map[string]bool{
 		"特别": true, "特别爱": true, "好像": true, "感觉": true, "觉得": true, "相当": true,
 		"专门": true, "关注": true, "别人": true,
@@ -1595,7 +1683,7 @@ func recordDigestLocalBoundaryScore(lines []digestLine, index int) float64 {
 	return gapScore + shift*3
 }
 
-func recordDigestLocalSemanticChapters(lines []digestLine, secrets []string) []recordChapter {
+func recordDigestLocalSemanticChapters(lines []digestLine, secrets []string, idx map[string]recordDisplayV2Line) []recordChapter {
 	if len(lines) == 0 {
 		return nil
 	}
@@ -1644,7 +1732,7 @@ func recordDigestLocalSemanticChapters(lines []digestLine, secrets []string) []r
 		if end <= start {
 			continue
 		}
-		chapter, ok := recordDigestLocalChapter(lines, start, end, secrets)
+		chapter, ok := recordDigestLocalChapter(lines, start, end, secrets, idx)
 		if !ok {
 			return nil
 		}
@@ -1654,29 +1742,52 @@ func recordDigestLocalSemanticChapters(lines []digestLine, secrets []string) []r
 	return chapters
 }
 
-func recordDigestLocalChapter(lines []digestLine, from, to int, secrets []string) (recordChapter, bool) {
-	phrases := make(map[string]*recordDigestLocalPhrase)
-	lineScore := make([]int, to-from)
-	for i := from; i < to; i++ {
-		for _, phrase := range recordDigestLocalPhrases(lines[i].Text) {
-			item := phrases[phrase]
-			if item == nil {
-				item = &recordDigestLocalPhrase{text: phrase, first: i}
-				phrases[phrase] = item
+// Rank by frequency, keeping source order for ties. The caller supplies
+// only allowed text, leaving blocked positions empty to preserve offsets.
+func recordDigestRankLocalPhrases(n int, textAt func(int) string) ([]*recordDigestLocalPhrase, []int) {
+	byText := make(map[string]*recordDigestLocalPhrase)
+	var ordered []*recordDigestLocalPhrase
+	scores := make([]int, n)
+	for i := range n {
+		text := textAt(i)
+		if text == "" {
+			continue
+		}
+		for _, phrase := range recordDigestLocalPhrases(text) {
+			p := byText[phrase]
+			if p == nil {
+				p = &recordDigestLocalPhrase{text: phrase, first: i}
+				byText[phrase] = p
+				ordered = append(ordered, p)
 			}
-			item.count++
-			lineScore[i-from]++
+			p.count++
+			scores[i]++
 		}
 	}
-	ordered := make([]*recordDigestLocalPhrase, 0, len(phrases))
-	for _, phrase := range phrases {
-		ordered = append(ordered, phrase)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].count > ordered[j].count })
+	return ordered, scores
+}
+
+func recordDigestLocalChapter(lines []digestLine, from, to int, secrets []string, idx map[string]recordDisplayV2Line) (recordChapter, bool) {
+	// Evidence boundaries can move inward without narrowing the chapter.
+	first, last := from, to-1
+	for first < to && !idx[lines[first].ID].quotable {
+		first++
 	}
-	sort.SliceStable(ordered, func(i, j int) bool {
-		if ordered[i].count == ordered[j].count {
-			return ordered[i].first < ordered[j].first
+	hasQuotes := first < to
+	if !hasQuotes {
+		first = from // No usable quotes. Keep the blocked IDs for the placeholder.
+	} else {
+		for !idx[lines[last].ID].quotable {
+			last--
 		}
-		return ordered[i].count > ordered[j].count
+	}
+	ordered, lineScore := recordDigestRankLocalPhrases(to-from, func(i int) string {
+		line := lines[from+i]
+		if hasQuotes && !idx[line.ID].quotable {
+			return ""
+		}
+		return line.Text
 	})
 	labels := make([]string, 0, 2)
 	for _, phrase := range ordered {
@@ -1716,9 +1827,9 @@ func recordDigestLocalChapter(lines []digestLine, from, to int, secrets []string
 	// the range end before representative interior clips, which violated the
 	// chapter contract and caused otherwise safe long-session chapters to be
 	// discarded by the display sanitizer.
-	evidenceIdx := append([]int{from}, selected...)
-	if to-1 != from {
-		evidenceIdx = append(evidenceIdx, to-1)
+	evidenceIdx := append([]int{first}, selected...)
+	if last != first {
+		evidenceIdx = append(evidenceIdx, last)
 	}
 	slices.Sort(evidenceIdx)
 	evidence := make([]string, 0, len(evidenceIdx))
@@ -1739,9 +1850,8 @@ func recordDigestLocalChapter(lines []digestLine, from, to int, secrets []string
 		title = recordDigestLocalClip(title, 28)
 	}
 	start := time.UnixMilli(lines[from].At).UTC().Format("15:04")
-	end := time.UnixMilli(lines[to-1].End).UTC().Format("15:04")
-	summary := fmt.Sprintf("%s时段提到%s，覆盖 %s 至 %s，原文可展开查看。", start, title, start, end)
-	title, summary, ok := recordDigestFallbackText(title, summary, "片段回顾 · "+start, "该时段覆盖 "+start+" 至 "+end+"，原文可展开查看。", secrets)
+	summary := "本段提到" + title + "，原文可展开查看。"
+	title, summary, ok := recordDigestFallbackText(title, summary, "片段回顾 · "+start, "该时段覆盖的原文已按时间整理，可展开查看。", secrets)
 	if !ok {
 		return recordChapter{}, false
 	}
@@ -2297,6 +2407,9 @@ func (s *importer) recordDigestRunScoped(ctx context.Context, modelHub hub, poll
 	sanitized := fallbackUsed
 	if !fallbackUsed {
 		digest, sanitized = recordDigestSanitizeDigest(digest, inspection)
+		if sanitized && len(digest.Chapters) > 0 {
+			digest.Chapters = recordDigestAlignDisplayChapters(digest, inspection)
+		}
 	}
 	if !sanitized {
 		rt.commitMu.Lock()
