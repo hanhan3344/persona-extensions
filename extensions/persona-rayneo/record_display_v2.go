@@ -404,7 +404,13 @@ func recordDisplayV2ResolveChapters(in []recordDisplayV2Chapter, idx map[string]
 				o.summary = &f
 			}
 		}
-		if !recordDisplayV2GroundedHeading(title, c, idx) {
+		// Rejected facts must neither lower the source match threshold nor
+		// provide a bridge from the heading to the transcript.
+		safeSummary := ""
+		if o.summary != nil {
+			safeSummary = o.summary.text
+		}
+		if !recordDisplayV2GroundedHeading(title, c.Lines, idx, safeSummary) {
 			return nil
 		}
 		o.title = title
@@ -416,7 +422,7 @@ func recordDisplayV2ResolveChapters(in []recordDisplayV2Chapter, idx map[string]
 // Evidence membership has already been checked. Match full chapter lines,
 // never the clipped quotes. A paraphrase can link a heading to its source
 // through a shared summary term only if the summary also matches that source.
-func recordDisplayV2GroundedHeading(title string, c recordDisplayV2Chapter, idx map[string]recordDisplayV2Line) bool {
+func recordDisplayV2GroundedHeading(title string, ids []string, idx map[string]recordDisplayV2Line, safeSummary string) bool {
 	if title == "" || strings.TrimSpace(title) != title || strings.ContainsAny(title, "…\\") ||
 		utf8.RuneCountInString(title) > 28 || recordDisplayV2UnsafeHeadingRe.MatchString(title) ||
 		strings.ContainsFunc(title, func(r rune) bool { return unicode.Is(unicode.Cf, r) }) {
@@ -427,11 +433,11 @@ func recordDisplayV2GroundedHeading(title string, c recordDisplayV2Chapter, idx 
 		return false
 	}
 	need := min(2, len(words))
-	if c.Summary.Text != "" {
+	if safeSummary != "" {
 		need = 1
 	}
 	found := map[string]bool{}
-	for _, id := range c.Lines {
+	for _, id := range ids {
 		text := strings.ToLower(idx[id].text)
 		for _, w := range words {
 			if strings.Contains(text, w) {
@@ -442,12 +448,12 @@ func recordDisplayV2GroundedHeading(title string, c recordDisplayV2Chapter, idx 
 			}
 		}
 	}
-	summary := strings.ToLower(c.Summary.Text)
+	summary := strings.ToLower(safeSummary)
 	if summary == "" || !containsAnyWord(summary, words) {
 		return false
 	}
 	summaryTerms := recordModelSalientTerms(summary)
-	for _, id := range c.Lines {
+	for _, id := range ids {
 		if recordModelTermIntersects(summaryTerms, recordModelSalientTerms(idx[id].text)) {
 			return true
 		}

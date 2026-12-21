@@ -764,6 +764,8 @@ func TestRecordDigestIntegrationStoredSemanticChapters(t *testing.T) {
 				}
 			}
 			texts[0] = strings.Repeat("背景内容。", 32) + texts[0]
+			// The blocked third summary cannot help ground its heading.
+			texts[8] = "音响已核对，仍需调整。"
 			_, clips := rdNewRecord(t, s, "semantic-chapters", texts, day.Add(10*time.Hour))
 			rdObserve(t, s)
 			clock.add(16 * time.Minute)

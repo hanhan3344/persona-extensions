@@ -201,6 +201,7 @@ func TestRecordDisplayV2ChapterHeadingGrounding(t *testing.T) {
 		{"no terms", "屏", "查看屏幕。", "", false},
 		{"unsafe attribution", "机主使用屏幕", "查看屏幕。", "查看屏幕。", false},
 		{"unsafe promise", "承诺调整屏幕", "查看屏幕。", "查看屏幕。", false},
+		{"unsafe month", "12月屏幕调整", "查看屏幕。", "查看屏幕。", false},
 		{"unsafe time", "屏幕调整3点", "查看屏幕。", "查看屏幕。", false},
 		{"unsafe link", "屏幕 https://example.org", "查看屏幕。", "查看屏幕。", false},
 		{"line break", "屏幕\n调整", "查看屏幕。", "查看屏幕。", false},
@@ -224,6 +225,50 @@ func TestRecordDisplayV2ChapterHeadingGrounding(t *testing.T) {
 				t.Fatalf("resolved %d chapters, want full partition=%t", len(got), tc.want)
 			}
 		})
+	}
+}
+
+func TestRecordDisplayV2FilteredSummaryCannotGroundHeading(t *testing.T) {
+	lines := integratedV2Lines(time.UnixMilli(1800000000000), 2)
+	lines[1].Text = "调试幕布，亮度偏低。"
+	const blocked = "设备涉及保密资料，幕布亮度偏低。"
+	idx, order := recordDisplayV2LineIndex(lines)
+	chapter := recordDisplayV2Chapter{
+		Lines: order[1:], Summary: digestFact{Text: blocked, Evidence: order[1:]},
+	}
+	for _, title := range []string{"设备使用", "幕布调整"} {
+		// Neither a bridge through the blocked summary nor a single direct
+		// match is sufficient once the summary has been discarded.
+		chapter.Title = title
+		chapters := []recordDisplayV2Chapter{{Title: "项目立项", Lines: order[:1]}, chapter}
+		if got := recordDisplayV2ResolveChapters(chapters, idx, order, recordDisplayV2ChapterEvidencePer); got != nil {
+			t.Errorf("blocked summary supported heading %q", title)
+		}
+	}
+
+	chapter.Title = "幕布亮度"
+	in := recordDisplayV2Input{
+		Key: strings.Repeat("a", 64), GeneratedAt: lines[1].End, Lines: lines,
+		Digest:   recordDigest{Title: "项目记录", Summary: digestFact{Text: "讨论项目立项。", Evidence: order[:1]}},
+		Chapters: []recordDisplayV2Chapter{{Title: "项目立项", Lines: order[:1]}, chapter},
+	}
+	sections, _ := recordDisplayV2DetailSectionsPage(in, time.UTC, 1)
+	var title, placeholder bool
+	for _, sec := range sections {
+		for _, item := range sec.Items {
+			if strings.Contains(item.Text, blocked) || strings.Contains(item.Text, lines[1].Text) {
+				t.Fatal("blocked summary or its quote leaked into the detail page")
+			}
+			if strings.HasSuffix(item.Key, "-chapters-c1-title") {
+				title = item.Text == chapter.Title
+			}
+			if strings.HasSuffix(item.Key, "-chapters-c1-nosummary") {
+				placeholder = item.Text == "本章无可用安全摘要，原文见逐句原文。"
+			}
+		}
+	}
+	if !title || !placeholder {
+		t.Fatal("two directly grounded terms must retain the heading and privacy placeholder")
 	}
 }
 
