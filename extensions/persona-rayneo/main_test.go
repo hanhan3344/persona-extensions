@@ -11,7 +11,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-const expectedManifestVersion = "0.7.40"
+const expectedManifestVersion = "0.7.41"
 
 func TestRayNeoCatalogMetadata(t *testing.T) {
 	var source struct {
