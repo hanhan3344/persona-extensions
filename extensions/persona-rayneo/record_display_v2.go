@@ -428,60 +428,96 @@ func recordDisplayV2GroundedHeading(title string, ids []string, idx map[string]r
 		strings.ContainsFunc(title, func(r rune) bool { return unicode.Is(unicode.Cf, r) }) {
 		return false
 	}
-	words := terms(title)
+	words := recordDisplayV2TopicTerms(title)
 	if len(words) == 0 {
 		return false
 	}
 	need := min(2, len(words))
+	var summaryTerms map[string]bool
 	if safeSummary != "" {
 		need = 1
+		summaryTerms = recordDisplayV2TopicTerms(safeSummary)
+		if !recordModelTermIntersects(words, summaryTerms) {
+			summaryTerms = nil
+		}
 	}
 	found := map[string]bool{}
 	for _, id := range ids {
-		text := strings.ToLower(idx[id].text)
-		for _, w := range words {
-			if strings.Contains(text, w) {
+		source := recordDisplayV2TopicTerms(idx[id].text)
+		if summaryTerms != nil && recordModelTermIntersects(summaryTerms, source) {
+			return true
+		}
+		for w := range words {
+			if source[w] {
 				found[w] = true
 				if len(found) >= need {
-					return true
+					return safeSummary != "" || len(words) > 1 || recordDisplayV2ModifierSupported(title, ids, idx)
 				}
 			}
-		}
-	}
-	if safeSummary == "" {
-		return false
-	}
-	// A paraphrase needs a substantive match on both sides of the summary.
-	// Shared characters and generic wording like "有问题" do not identify a topic.
-	summaryTerms := recordDisplayV2SummaryTerms(safeSummary)
-	if !recordModelStrongTermIntersects(recordModelSalientTerms(title), summaryTerms) {
-		return false
-	}
-	for _, id := range ids {
-		if recordModelStrongTermIntersects(summaryTerms, recordModelSalientTerms(idx[id].text)) {
-			return true
 		}
 	}
 	return false
 }
 
+// With just one confirmed topic and no safe summary, a longer heading like
+// "音响调整" still needs literal support for its modifier. A modifier alone
+// can neither establish a topic nor bridge a summary to the transcript.
+func recordDisplayV2ModifierSupported(title string, ids []string, idx map[string]recordDisplayV2Line) bool {
+	raw := terms(title)
+	if len(raw) <= 1 {
+		return true
+	}
+	for _, w := range raw {
+		if recordModelStopTerms[w] || recordDisplayV2GenericTerms[w] {
+			for _, id := range ids {
+				if strings.Contains(idx[id].text, w) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Attribution subjects such as "广播" can be real chapter topics, so the
+// heading filter only supplements the model stop words with generic prose.
+var recordDisplayV2GenericTerms = map[string]bool{
+	"记录": true, "话题": true, "事项": true, "部分": true, "过程": true,
+	"总结": true, "概述": true, "说明": true, "信息": true, "交流": true,
+	"有关": true, "今天": true, "昨天": true, "明天": true,
+}
+
 // Mask generic phrases before extracting bigrams. Dropping just "问题" after
 // extraction would still let "进度问题" and "亮度问题" match on "度问".
-func recordDisplayV2SummaryTerms(summary string) map[string]bool {
-	rs := []rune(summary)
+func recordDisplayV2TopicTerms(text string) map[string]bool {
+	rs := []rune(strings.ToLower(text))
 	for i := 1; i < len(rs); i++ {
 		pair := string(rs[i-1 : i+1])
-		if recordModelStopTerms[pair] || recordModelGenericSubject[pair] {
+		if recordModelStopTerms[pair] || recordDisplayV2GenericTerms[pair] {
 			rs[i-1], rs[i] = ' ', ' '
 		}
 	}
-	// Keep common connectors from creating another boundary match ("度有").
+	words := make(map[string]bool)
+	start := 0
 	for i, r := range rs {
+		if 'a' <= r && r <= 'z' || '0' <= r && r <= '9' {
+			continue
+		}
+		if i-start >= 2 {
+			words[string(rs[start:i])] = true
+		}
+		start = i + 1
+		// Keep connectors from creating another boundary match ("度有").
 		if strings.ContainsRune("的了是有在和与及或", r) {
 			rs[i] = ' '
+		} else if i > 0 && unicode.Is(unicode.Han, r) && unicode.Is(unicode.Han, rs[i-1]) {
+			words[string(rs[i-1:i+1])] = true
 		}
 	}
-	return recordModelSalientTerms(string(rs))
+	if len(rs)-start >= 2 {
+		words[string(rs[start:])] = true
+	}
+	return words
 }
 
 // recordDisplayV2UnsafeHeadingRe mirrors the baseline unsafeHeading pattern.
