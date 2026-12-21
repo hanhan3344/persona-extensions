@@ -404,7 +404,13 @@ func recordDisplayV2ResolveChapters(in []recordDisplayV2Chapter, idx map[string]
 				o.summary = &f
 			}
 		}
-		if !recordDisplayV2GroundedHeading(title, c, idx) {
+		// Rejected facts must neither lower the source match threshold nor
+		// provide a bridge from the heading to the transcript.
+		safeSummary := ""
+		if o.summary != nil {
+			safeSummary = o.summary.text
+		}
+		if !recordDisplayV2GroundedHeading(title, c.Lines, idx, safeSummary) {
 			return nil
 		}
 		o.title = title
@@ -416,7 +422,7 @@ func recordDisplayV2ResolveChapters(in []recordDisplayV2Chapter, idx map[string]
 // Evidence membership has already been checked. Match full chapter lines,
 // never the clipped quotes. A paraphrase can link a heading to its source
 // through a shared summary term only if the summary also matches that source.
-func recordDisplayV2GroundedHeading(title string, c recordDisplayV2Chapter, idx map[string]recordDisplayV2Line) bool {
+func recordDisplayV2GroundedHeading(title string, ids []string, idx map[string]recordDisplayV2Line, safeSummary string) bool {
 	if title == "" || strings.TrimSpace(title) != title || strings.ContainsAny(title, "…\\") ||
 		utf8.RuneCountInString(title) > 28 || recordDisplayV2UnsafeHeadingRe.MatchString(title) ||
 		strings.ContainsFunc(title, func(r rune) bool { return unicode.Is(unicode.Cf, r) }) {
@@ -427,11 +433,11 @@ func recordDisplayV2GroundedHeading(title string, c recordDisplayV2Chapter, idx 
 		return false
 	}
 	need := min(2, len(words))
-	if c.Summary.Text != "" {
+	if safeSummary != "" {
 		need = 1
 	}
 	found := map[string]bool{}
-	for _, id := range c.Lines {
+	for _, id := range ids {
 		text := strings.ToLower(idx[id].text)
 		for _, w := range words {
 			if strings.Contains(text, w) {
@@ -442,17 +448,40 @@ func recordDisplayV2GroundedHeading(title string, c recordDisplayV2Chapter, idx 
 			}
 		}
 	}
-	summary := strings.ToLower(c.Summary.Text)
-	if summary == "" || !containsAnyWord(summary, words) {
+	if safeSummary == "" {
 		return false
 	}
-	summaryTerms := recordModelSalientTerms(summary)
-	for _, id := range c.Lines {
-		if recordModelTermIntersects(summaryTerms, recordModelSalientTerms(idx[id].text)) {
+	// A paraphrase needs a substantive match on both sides of the summary.
+	// Shared characters and generic wording like "有问题" do not identify a topic.
+	summaryTerms := recordDisplayV2SummaryTerms(safeSummary)
+	if !recordModelStrongTermIntersects(recordModelSalientTerms(title), summaryTerms) {
+		return false
+	}
+	for _, id := range ids {
+		if recordModelStrongTermIntersects(summaryTerms, recordModelSalientTerms(idx[id].text)) {
 			return true
 		}
 	}
 	return false
+}
+
+// Mask generic phrases before extracting bigrams. Dropping just "问题" after
+// extraction would still let "进度问题" and "亮度问题" match on "度问".
+func recordDisplayV2SummaryTerms(summary string) map[string]bool {
+	rs := []rune(summary)
+	for i := 1; i < len(rs); i++ {
+		pair := string(rs[i-1 : i+1])
+		if recordModelStopTerms[pair] || recordModelGenericSubject[pair] {
+			rs[i-1], rs[i] = ' ', ' '
+		}
+	}
+	// Keep common connectors from creating another boundary match ("度有").
+	for i, r := range rs {
+		if strings.ContainsRune("的了是有在和与及或", r) {
+			rs[i] = ' '
+		}
+	}
+	return recordModelSalientTerms(string(rs))
 }
 
 // recordDisplayV2UnsafeHeadingRe mirrors the baseline unsafeHeading pattern.

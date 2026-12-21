@@ -764,6 +764,8 @@ func TestRecordDigestIntegrationStoredSemanticChapters(t *testing.T) {
 				}
 			}
 			texts[0] = strings.Repeat("背景内容。", 32) + texts[0]
+			// The blocked third summary cannot help ground its heading.
+			texts[8] = "音响已核对，仍需调整。"
 			_, clips := rdNewRecord(t, s, "semantic-chapters", texts, day.Add(10*time.Hour))
 			rdObserve(t, s)
 			clock.add(16 * time.Minute)
@@ -1626,7 +1628,7 @@ func TestRecordDigestIntegrationManifestDisclosureAndGates(t *testing.T) {
 	if meta.Version != expectedManifestVersion {
 		t.Fatalf("version=%q", meta.Version)
 	}
-	// Keep the original 16 keys in 0.7.39 so older binaries can still read
+	// Keep the original 16 keys in 0.7.40 so older binaries can still read
 	// the saved configuration after a rollback.
 	if len(meta.Configuration.Properties) != 16 {
 		t.Fatalf("configuration keys=%d want 16", len(meta.Configuration.Properties))
