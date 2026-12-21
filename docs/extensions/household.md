@@ -6,7 +6,7 @@ The household extension (`household`, 家庭管家) keeps a home's stock, shoppi
 | --- | --- |
 | `contributes.ui` `nav_page` `household` | The 家庭管家 page: 总览, 库存, 采购, 家务 and 餐食 tabs, with a badge counting what needs attention |
 | `contributes.ui` `overview_card` `household-card` | The 家庭管家 · 概况 card on the overview, with the counts and the most urgent entries |
-| `contributes.mcp_servers` `household` | Fifteen tools for the assistant (`household mcp`), six of them read-only and allowed |
+| `contributes.mcp_tools` | Fifteen native tools for the assistant (six `read`, nine `write` requiring owner confirmation; requires Persona hub build `>=202612060546`) |
 | `contributes.skills` `household` | Tells the assistant when and how to use the tools |
 | `permissions.hub` `notify` | The daily reminder as a push notification |
 | `permissions.hub` `todos.write` | Reminders as to-dos (optional, chosen in the settings) |
@@ -89,29 +89,33 @@ Settings (`configuration`):
 
 ## Assistant tools
 
-`household mcp` serves these tools over stdio. The read-only ones are listed in the manifest's `allow`.
+The extension serves all fifteen tools natively to the assistant through the `mcp_tools` extension point (`contributes.mcp_tools`, requiring Persona hub build `202612060546` or later). No separate binary lookup on `PATH` or `PERSONA_HOUSEHOLD_BIN` is needed, and the tools work across assistant engines as soon as the extension is installed.
 
-| Tool | Read-only | What it does |
+| Tool | Access | What it does |
 | --- | --- | --- |
-| `household_status` | yes | Findings, purchases still open, chores due, and the meals planned for today and tomorrow |
-| `household_list` | yes | The records of one type (`place`, `item`, `buy`, `chore`, `recipe`, `meal`), optionally only those whose title contains a text; items come with their estimate and finding |
-| `household_meal_suggest` | yes | Recipes ranked by the ingredients at hand, with what is missing and what to use first |
-| `household_save` | no | Creates or changes one record of any type; the kernel checks the values against the type |
-| `household_use` | no | Takes an amount off an item's estimated quantity and sets `counted` to today |
-| `household_restock` | no | Creates the purchases described under "Shopping list" |
-| `household_purchase` | no | Marks purchases 已买 (stocking the items) or 不买 |
-| `household_chore_done` | no | Completes a chore and schedules the next round |
-| `household_remove` | no | Deletes a record; relations pointing to it are removed |
-| `household_import_preview` | yes (stores a draft, never changes a record) | Plans the lines the assistant read off a receipt, a photo, an order screenshot or a text against the records and stores the plan as a draft with a `revision`; answers per line what will happen, what was inferred and what needs the user's answer, the totals and a summary to read back. With `draft_id` (and `edits`) it plans a stored draft again as its next revision; a draft the user pasted on the page is re-planned only on the page |
-| `household_import_list` | yes | The drafts waiting (including pasted lists from the page) and the last import, with whether it can be undone |
-| `household_import_apply` | no | Writes exactly the `revision` of a draft the user agreed to (only `draft_id` and `revision`: corrections, answers and skips go through the preview, which makes a new revision), in one transaction; refuses a draft pasted on the page, another revision, open questions, and drafts whose outcome the records have changed |
-| `household_import_undo` | no | Undoes the last import while nothing it touched has changed since |
-| `household_import_discard` | no | Drops a draft; no record changes |
-| `household_advise` | yes | Today's advice from the records, ranked, each with its reason and record ids (see "Today's advice") |
+| `household_status` | `read` | Findings, purchases still open, chores due, and the meals planned for today and tomorrow |
+| `household_list` | `read` | The records of one type (`place`, `item`, `buy`, `chore`, `recipe`, `meal`), optionally only those whose title contains a text; items come with their estimate and finding |
+| `household_meal_suggest` | `read` | Recipes ranked by the ingredients at hand, with what is missing and what to use first |
+| `household_save` | `write` | Creates or changes one record of any type; the kernel checks the values against the type |
+| `household_use` | `write` | Takes an amount off an item's estimated quantity and sets `counted` to today |
+| `household_restock` | `write` | Creates the purchases described under "Shopping list" |
+| `household_purchase` | `write` | Marks purchases 已买 (stocking the items) or 不买 |
+| `household_chore_done` | `write` | Completes a chore and schedules the next round |
+| `household_remove` | `write` | Deletes a record; relations pointing to it are removed |
+| `household_import_preview` | `read` (24h temporary draft, never changes formal records) | Plans the lines the assistant read off a receipt, a photo, an order screenshot or a text against the records and stores the plan as a 24-hour temporary draft with a `revision`; answers per line what will happen, what was inferred and what needs the user's answer, the totals and a summary to read back. With `draft_id` (and `edits`) it plans a stored draft again as its next revision; a draft the user pasted on the page is re-planned only on the page |
+| `household_import_list` | `read` | The drafts waiting (including pasted lists from the page) and the last import, with whether it can be undone |
+| `household_import_apply` | `write` | Writes exactly the `revision` of a draft the user agreed to (only `draft_id` and `revision`: corrections, answers and skips go through the preview, which makes a new revision), in one transaction; refuses a draft pasted on the page, another revision, open questions, and drafts whose outcome the records have changed |
+| `household_import_undo` | `write` | Undoes the last import while nothing it touched has changed since |
+| `household_import_discard` | `write` | Drops a draft; no record changes |
+| `household_advise` | `read` | Today's advice from the records, ranked, each with its reason and record ids (see "Today's advice") |
 
 Meals are planned with `household_save` (type `meal`, with `date`, `slot` and `recipe`).
 
-The tools that change records (`household_save` and the others marked "no", including `household_import_apply`, `household_import_undo` and `household_import_discard`) are left out of `allow`, so the hub asks the user before each call. `readOnlyHint` is true exactly for the allowed ones; `destructiveHint` marks the tools that overwrite or delete records (save, use, purchase, chore done, remove, import apply, import undo).
+The six `access: "read"` tools run directly through `mcp_tools.call`. `household_import_preview` stays `access: "read"` so the assistant and owner can iterate on a draft naturally before confirming: it writes only a 24-hour temporary draft in `imports.json`, never modifies formal household records, rejects empty `{}` with `invalid_params` before touching `imports.Store`, and immediately refreshes the page so the draft appears right away.
+
+The nine `access: "write"` tools (`household_save`, `household_use`, `household_restock`, `household_purchase`, `household_chore_done`, `household_remove`, `household_import_apply`, `household_import_undo` and `household_import_discard`) run through `mcp_tools.describe` and `mcp_tools.do`. `describe` validates the arguments and current records without mutating storage and returns a plain Chinese summary naming the target and effect for the owner's confirmation card (invalid parameters or missing targets fail before any card is shown). After approval, `do` serializes execution per `request_id`, persists a bounded atomic receipt in `mcp_receipts.json` (replaying the exact result on duplicate `request_id` with matching arguments, refusing mismatched reuse with `conflict`, and recording nothing on failure), and immediately triggers a UI, overview card and badge refresh.
+
+The standalone `household mcp` CLI subcommand remains available for direct stdio MCP use over the same data directory; its `tools/list` annotations keep `readOnlyHint` for the six read tools and `destructiveHint` for the tools that overwrite or delete records (`household_save`, `household_use`, `household_purchase`, `household_chore_done`, `household_remove`, `household_import_apply`, `household_import_undo`).
 
 ## Import
 
@@ -136,13 +140,11 @@ The plan is stored as a draft in `imports.json` beside the records (`imports.loc
 
 ## Data and location
 
-Records are kept in the extension's own data directory, in `spaces.json`, the kernel's file format, written by the same store as spaces (lock file, temporary file and rename). `remind.json` and `imports.json` (import drafts and the last imports, for undo) sit beside it.
+Records are kept in the extension's own data directory, in `spaces.json`, the kernel's file format, written by the same store as spaces (lock file, temporary file and rename). `remind.json`, `imports.json` (import drafts and the last imports, for undo) and `mcp_receipts.json` (bounded idempotency receipts for approved `mcp_tools.do` calls) sit beside it.
 
-`household mcp`, started by the assistant, finds the directory in this order: `--data`; the `PERSONA_HOUSEHOLD_DATA` environment variable; the directory the running extension recorded in `persona-household/data-dir` under the user's configuration directory, when that directory exists; `persona-household/data` under the user's configuration directory.
+When running the standalone `household mcp` CLI subcommand directly, it finds the data directory in this order: `--data`; the `PERSONA_HOUSEHOLD_DATA` environment variable; the directory the running extension recorded in `persona-household/data-dir` under the user's configuration directory, when that directory exists; `persona-household/data` under the user's configuration directory.
 
-The running extension also records the hub's time zone beside the records, so `household mcp` counts days the same way as the page; without that record it uses the zone of the machine.
-
-The assistant's command is `household`, looked up on `PATH` and then in `~/bin`; `PERSONA_HOUSEHOLD_BIN` names the binary directly, and `off` leaves the server out. See "Making the assistant's `spaces` command findable" in [spaces.md](spaces.md): the steps are the same with the other name.
+The running extension also records the hub's time zone beside the records, so standalone `household mcp` counts days the same way as the page; without that record it uses the zone of the machine.
 
 ## Design notes
 
@@ -169,7 +171,7 @@ Both extensions reach them through their existing kind of `replace` directive fo
 | `internal/remind` | The hub client (`notify`, to-dos), the daily plan and its `remind.json` state |
 | `internal/ui` | The page and the overview card |
 | `internal/imports` | The import: matching and merging, the built-in table, the paste parser, drafts in `imports.json`, apply and undo |
-| `internal/mcp` | The stdio MCP server and the fifteen tools |
+| `internal/mcp` | The fifteen tools, the Persona `mcp_tools` namespace handler (`call`, `describe`, `do`, persisted `request_id` receipts) and the standalone stdio MCP server |
 | `internal/datadir` | Where the data directory is, and recording it for `household mcp` |
 
 ## Limits
