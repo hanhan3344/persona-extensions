@@ -670,6 +670,45 @@ func TestRecordDigestIntegrationPrivacyAndMixedEvidenceBothRoutes(t *testing.T) 
 	}
 }
 
+func TestRecordDigestIntegrationDayListReadsStoredTitles(t *testing.T) {
+	for _, withChapters := range []bool{false, true} {
+		t.Run(fmt.Sprintf("chapters=%t", withChapters), func(t *testing.T) {
+			s, hub, clock := rdDigestEnv(t)
+			day := todayInZone(zoneOf("Asia/Shanghai"))
+			s.portal.since = day.UnixMilli()
+			rdActivate(t, s)
+			clock.add(time.Second)
+			id, clips := rdNewRecord(t, s, "day-title", []string{"先核对时间。", "回归测试结果已整理。"}, day.Add(10*time.Hour))
+			rdObserve(t, s)
+			clock.add(16 * time.Minute)
+			keys := []string{clips[0].Key, clips[1].Key}
+			d := recordDigest{Title: "版本验收进度", Summary: digestFact{Text: "已整理回归测试结果。", Evidence: keys}}
+			if withChapters {
+				d.Chapters = []recordChapter{{Title: "回归测试", Summary: d.Summary.Text, StartID: keys[0], EndID: keys[1], Evidence: keys}}
+			}
+			store := s.digest.store
+			recordStateTestComplete(t, store, recordStateTestClaim(t, store), d)
+
+			v := journalCall(t, s, "android", "", "date", map[string]string{"date": day.Format(time.DateOnly)})
+			if len(v.Sections) < 2 || v.Sections[len(v.Sections)-1].Key != "manage" {
+				t.Fatal("missing day list or trailing management section")
+			}
+			// Check the original session row, not a duplicate title in the timeline.
+			row := rdButtonByKey(v, timeKey(id, 0)+"-topic")
+			if row == nil || row.Title != d.Title {
+				t.Fatalf("session row missing stored title: %+v", row)
+			}
+			hasTimeline := slices.ContainsFunc(v.Sections, func(sec wire.Section) bool { return sec.Title == "智记时间线" })
+			if hasTimeline != withChapters {
+				t.Fatalf("timeline visible=%t, want %t", hasTimeline, withChapters)
+			}
+			if hub.callCount() != 0 {
+				t.Fatalf("browsing the day list made %d model calls", hub.callCount())
+			}
+		})
+	}
+}
+
 func TestRecordDigestIntegrationJournalPaginationReachable(t *testing.T) {
 	s, hub, clock := rdDigestEnv(t)
 	z := zoneOf("Asia/Shanghai")
@@ -894,17 +933,13 @@ func TestRecordDigestIntegrationModelFailureRecoveryAndTrialIsolation(t *testing
 	_ = smallID
 }
 
-func TestRecordDigestIntegrationHistoricalFallbackAfterFinalModelFailure(t *testing.T) {
+func rdRunHistoricalFallback(t *testing.T, texts []string) (recordDigest, []line) {
+	t.Helper()
 	s, hub, clock := rdDigestEnv(t)
 	at := clock.now().Add(-20 * time.Minute)
 	rdActivate(t, s)
 	clock.add(time.Second)
-	_, clips := rdNewRecord(t, s, "historical-fallback", []string{
-		"讨论项目立项和范围。",
-		"记录测试计划与离线回归。",
-		"安排发布包和校验文件。",
-		"记录收尾验收和章节顺序。",
-	}, at)
+	_, clips := rdNewRecord(t, s, "historical-fallback", texts, at)
 	rdObserve(t, s)
 	clock.add(16 * time.Minute)
 	hub.reply = func(int, wire.ModelCompleteParams) (string, error) {
@@ -930,7 +965,16 @@ func TestRecordDigestIntegrationHistoricalFallbackAfterFinalModelFailure(t *test
 	if len(results) != 1 {
 		t.Fatalf("fallback result count=%d want 1", len(results))
 	}
-	d := results[0].Digest
+	return results[0].Digest, clips
+}
+
+func TestRecordDigestIntegrationHistoricalFallbackAfterFinalModelFailure(t *testing.T) {
+	d, clips := rdRunHistoricalFallback(t, []string{
+		"讨论项目立项和范围。",
+		"记录测试计划与离线回归。",
+		"安排发布包和校验文件。",
+		"记录收尾验收和章节顺序。",
+	})
 	if d.Title == "" || d.Summary.Text == "" || len(d.Chapters) == 0 || len(d.Decisions) != 0 || len(d.Followups) != 0 {
 		t.Fatalf("fallback digest shape is unsafe: %+v", d)
 	}
@@ -940,6 +984,62 @@ func TestRecordDigestIntegrationHistoricalFallbackAfterFinalModelFailure(t *test
 	serialized, err := json.Marshal(d)
 	if err != nil || strings.Contains(string(serialized), "密码") || strings.Contains(string(serialized), "令牌") || strings.Contains(string(serialized), "synthetic") {
 		t.Fatalf("fallback digest contains unsafe content: %s", serialized)
+	}
+}
+
+func TestRecordDigestIntegrationHistoricalFallbackRedactedBoundaries(t *testing.T) {
+	d, clips := rdRunHistoricalFallback(t, []string{
+		"短信验证码是 438291。", "测试结果等待复核。", "密码是 BluePond987。",
+	})
+	if d.Title == "" || d.Summary.Text == "" || len(d.Chapters) != 0 || !slices.Equal(d.Summary.Evidence, []string{clips[1].Key}) {
+		t.Fatalf("expected a chapterless digest citing only the safe clip: %+v", d)
+	}
+	data, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, banned := range []string{"438291", "BluePond987", clips[0].Key, clips[2].Key} {
+		if strings.Contains(string(data), banned) {
+			t.Fatal("stored fallback contains a credential or forbidden clip ID")
+		}
+	}
+}
+
+func TestRecordDigestIntegrationHistoricalFallbackAttribution(t *testing.T) {
+	d, _ := rdRunHistoricalFallback(t, []string{"同事说明天提交方案。", "同事说明天提交方案。", "同事说明天提交方案。"})
+	check := func(title, summary string) {
+		t.Helper()
+		if _, err := recordModelCheckOutputText(title, recordModelMaxTitleRunes, true, nil); err != nil {
+			t.Fatalf("unsafe fallback title %q", title)
+		}
+		if _, err := recordModelCheckOutputText(summary, recordModelMaxFactRunes, false, nil); err != nil {
+			t.Fatalf("unsafe fallback summary %q", summary)
+		}
+	}
+	check(d.Title, d.Summary.Text)
+	if len(d.Chapters) == 0 {
+		t.Fatal("missing safe chapter replacement")
+	}
+	for _, chapter := range d.Chapters {
+		check(chapter.Title, chapter.Summary)
+	}
+}
+
+func TestRecordDigestHistoricalFallbackRechecksNeutralText(t *testing.T) {
+	lines := []digestLine{{ID: "clip-1", Text: "同事负责方案。", At: 60000, End: 120000}}
+	d, ok := recordDigestHistoricalFallback(lines)
+	if !ok || len(d.Chapters) != 1 || d.Chapters[0].Title != "片段回顾 · 00:01" || d.Chapters[0].Summary != "该时段覆盖 00:01 至 00:02，原文可展开查看。" {
+		t.Fatalf("unsafe attribution did not fall back to time labels: %+v", d)
+	}
+	if _, ok := recordDigestHistoricalFallbackWithSecrets(lines, []string{"该时段覆盖"}); ok {
+		t.Fatal("accepted replacement chapter containing a known secret")
+	}
+	d, ok = recordDigestHistoricalFallbackWithSecrets(lines, []string{"记录主要围绕"})
+	if !ok || d.Title != "全天智记回顾" || d.Summary.Text != "记录已按时间整理，原文可展开查看。" {
+		t.Fatalf("unsafe summary did not replace both record fields: %+v", d)
+	}
+	if _, ok := recordDigestHistoricalFallbackWithSecrets(lines, []string{"记录主要围绕", "全天智记回顾"}); ok {
+		t.Fatal("accepted replacement digest containing a known secret")
 	}
 }
 
@@ -1259,9 +1359,8 @@ func TestRecordDigestIntegrationManifestDisclosureAndGates(t *testing.T) {
 	if meta.Version != expectedManifestVersion {
 		t.Fatalf("version=%q", meta.Version)
 	}
-	// The configuration schema stays exactly the original 16 keys: rollback to
-	// 0.7.37 must remain usable with the same saved config (unknown keys would
-	// be rejected by the older binary).
+	// Keep the original 16 keys in 0.7.38 so older binaries can still read
+	// the saved configuration after a rollback.
 	if len(meta.Configuration.Properties) != 16 {
 		t.Fatalf("configuration keys=%d want 16", len(meta.Configuration.Properties))
 	}
@@ -1321,7 +1420,7 @@ func TestRecordDigestIntegrationManifestDisclosureAndGates(t *testing.T) {
 		t.Fatalf("active section controls wrong: %+v", sec)
 	}
 	text := allText(&wire.View{Sections: []wire.Section{sec}})
-	for _, want := range []string{"15 分钟", "60 分钟", "45 秒", "90 秒", "MaxTokens=2400", "4096", "16 MiB", "64 KiB", "≤80 字", "≤2000 字", "≤64 条"} {
+	for _, want := range []string{"15 分钟", "60 分钟", "单次调用超时 90 秒", "单次整体上限 240 秒", "MaxTokens=4096", "≤4096 片段", "16 MiB", "64 KiB", "≤80 字", "≤2000 字", "≤64 条"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("active section missing limit %q", want)
 		}
