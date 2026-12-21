@@ -1456,6 +1456,13 @@ func recordDigestHistoricalFallbackWithSecrets(lines []digestLine, secrets []str
 	if len(evidence) > 8 {
 		evidence = evidence[:8]
 	}
+	// A neutral time label is safe at record level but is not a grounded
+	// heading. Persist a partition only if the journal can render it intact.
+	idx, order := recordDisplayV2LineIndex(display)
+	candidate := recordDigestV2DisplayChapters(chapters, display)
+	if len(recordDisplayV2ResolveChapters(candidate, idx, order, recordDisplayV2ChapterEvidencePer)) != len(chapters) {
+		chapters = nil
+	}
 	return recordDigest{
 		Title:    title,
 		Summary:  digestFact{Text: summaryText, Evidence: evidence},

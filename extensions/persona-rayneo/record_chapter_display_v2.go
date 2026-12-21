@@ -5,7 +5,6 @@ import (
 	"sort"
 	"time"
 
-	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -81,16 +80,27 @@ func recordDigestV2DisplayInput(recordKey string, digest recordDigest, lines []d
 		}
 		return ordered[i].ID < ordered[j].ID
 	})
+	chapters := recordDigestV2DisplayChapters(digest.Chapters, ordered)
+	if len(chapters) == 0 {
+		return recordDisplayV2Input{}, false
+	}
+	return recordDisplayV2Input{
+		Key: recordKey, GeneratedAt: ordered[len(ordered)-1].End, Digest: digest, Lines: ordered,
+		Chapters: chapters, NavDay: day, NavSegmentKey: segmentKey,
+	}, true
+}
+
+func recordDigestV2DisplayChapters(source []recordChapter, ordered []digestLine) []recordDisplayV2Chapter {
 	byID := make(map[string]int, len(ordered))
 	for i, line := range ordered {
 		byID[line.ID] = i
 	}
-	chapters := make([]recordDisplayV2Chapter, 0, len(digest.Chapters))
-	for _, chapter := range digest.Chapters {
+	chapters := make([]recordDisplayV2Chapter, 0, len(source))
+	for _, chapter := range source {
 		start, okStart := byID[chapter.StartID]
 		end, okEnd := byID[chapter.EndID]
 		if !okStart || !okEnd || end < start {
-			return recordDisplayV2Input{}, false
+			return nil
 		}
 		ids := make([]string, 0, end-start+1)
 		for _, line := range ordered[start : end+1] {
@@ -98,23 +108,24 @@ func recordDigestV2DisplayInput(recordKey string, digest recordDigest, lines []d
 		}
 		chapters = append(chapters, recordDisplayV2Chapter{Title: chapter.Title, Summary: digestFact{Text: chapter.Summary, Evidence: append([]string(nil), chapter.Evidence...)}, Lines: ids})
 	}
-	generated := ordered[len(ordered)-1].End
-	return recordDisplayV2Input{
-		Key: recordKey, GeneratedAt: generated, Digest: digest, Lines: ordered,
-		Chapters: chapters, NavDay: day, NavSegmentKey: segmentKey,
-	}, true
+	return chapters
 }
 
 // recordDigestBuildJournalPageV2Error is kept as a fixed sentinel for callers
 // that need to distinguish an unavailable chapter view without leaking input.
 var recordDigestBuildJournalPageV2Error = errors.New("record chapter display: unavailable")
 
+const (
+	recordDigestTimelineNextID = "timeline_next"
+	recordDigestTimelinePrevID = "timeline_prev"
+)
+
 // recordDigestTimelineSections renders record-level cards for the official
 // journal day. It reads already-computed state only. No model, sync, network
 // or device call occurs while this timeline is browsed.
-func (s *importer) recordDigestTimelineSections(req *ext.UIRequest, loc *time.Location, day string, groups []segment) []wire.Section {
-	if s == nil || !s.digest.enabled.Load() || !s.cfg.Gateway {
-		return nil
+func (s *importer) recordDigestTimelineSections(loc *time.Location, day string, groups []segment, page int) ([]wire.Section, recordDisplayV2PageInfo) {
+	if s == nil || !s.digest.enabled.Load() || !s.cfg.Gateway || len(groups) == 0 {
+		return nil, recordDisplayV2PageInfo{}
 	}
 	if loc == nil {
 		loc = time.UTC
@@ -131,16 +142,33 @@ func (s *importer) recordDigestTimelineSections(req *ext.UIRequest, loc *time.Lo
 	}
 	var inputs []recordDisplayV2Input
 	for _, item := range s.recordDigestDisplayInputs() {
-		segmentKey := segmentByRecord[item.RecordKey]
-		input, ok := recordDigestV2DisplayInput(item.RecordKey, item.Digest, item.Lines, day, segmentKey)
-		if !ok {
+		// readerDay assigns a session to its start day, even across midnight.
+		segmentKey, ok := segmentByRecord[item.RecordKey]
+		if !ok || !recordDisplayV2RawAnchor(day, segmentKey) {
 			continue
 		}
-		if time.UnixMilli(input.GeneratedAt).In(loc).Format(time.DateOnly) != day {
-			continue
+		if input, ok := recordDigestV2DisplayInput(item.RecordKey, item.Digest, item.Lines, day, segmentKey); ok {
+			inputs = append(inputs, input)
 		}
-		inputs = append(inputs, input)
 	}
-	sections, _ := recordDisplayV2TimelineSectionsPage(inputs, loc, 1)
-	return sections
+	sections, info := recordDisplayV2TimelineSectionsPage(inputs, loc, page)
+	if info.Pages > 0 && page > info.Pages {
+		// A stale page can outlive records removed during a sync.
+		sections, info = recordDisplayV2TimelineSectionsPage(inputs, loc, info.Pages)
+	}
+	if info.Pages > 1 {
+		nav := wire.Section{Key: "rd-timeline-nav", Title: "时间线翻页"}
+		if info.Page > 1 {
+			prev := tap(recordDigestTimelinePrevID, "上一页时间线")
+			prev.Key = "rd-timeline-prev"
+			nav.Items = append(nav.Items, prev)
+		}
+		if info.Page < info.Pages {
+			next := tap(recordDigestTimelineNextID, "下一页时间线")
+			next.Key = "rd-timeline-next"
+			nav.Items = append(nav.Items, next)
+		}
+		sections = append(sections, nav)
+	}
+	return sections, info
 }

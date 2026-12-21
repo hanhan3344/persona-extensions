@@ -748,6 +748,194 @@ func TestRecordDigestIntegrationDayListReadsStoredTitles(t *testing.T) {
 	}
 }
 
+func TestRecordDigestIntegrationStoredSemanticChapters(t *testing.T) {
+	for _, count := range []int{4, 5, 7} {
+		t.Run(fmt.Sprintf("%d_chapters", count), func(t *testing.T) {
+			s, hub, clock := rdDigestEnv(t)
+			day := todayInZone(zoneOf("Asia/Shanghai"))
+			s.portal.since = day.UnixMilli()
+			rdActivate(t, s)
+			clock.add(time.Second)
+			topics := []string{"投影", "幕布", "音响", "座椅", "灯光", "展板", "舞台"}
+			var texts []string
+			for _, topic := range topics[:count] {
+				for range 4 {
+					texts = append(texts, topic+"已核对。")
+				}
+			}
+			texts[0] = strings.Repeat("背景内容。", 32) + texts[0]
+			_, clips := rdNewRecord(t, s, "semantic-chapters", texts, day.Add(10*time.Hour))
+			rdObserve(t, s)
+			clock.add(16 * time.Minute)
+			d := recordDigest{Title: "场地验收", Summary: digestFact{Text: "已核对投影和幕布。", Evidence: []string{clips[0].Key, clips[4].Key}}}
+			for i, topic := range topics[:count] {
+				group := clips[i*4 : i*4+4]
+				c := recordChapter{Title: topic + "调整", Summary: topic + "已核对完毕。", StartID: group[0].Key, EndID: group[3].Key}
+				for _, clip := range group {
+					c.Evidence = append(c.Evidence, clip.Key)
+				}
+				d.Chapters = append(d.Chapters, c)
+			}
+			d.Chapters[1].Title, d.Chapters[1].Summary = "设备使用", "设备中的幕布已核对。"
+			d.Chapters[2].Summary = "音响涉及保密资料。"
+			store := s.digest.store
+			recordStateTestComplete(t, store, recordStateTestClaim(t, store), d)
+
+			v := journalCall(t, s, "web", "", "", nil)
+			cards := rdTimelineCards(t, v)
+			if len(cards) != 1 || cards[0].Title != d.Title || !strings.HasSuffix(cards[0].Subtitle, fmt.Sprintf("%d 章", count)) {
+				t.Fatalf("missing timeline card with %d chapters", count)
+			}
+			card := cards[0]
+			page := journalCall(t, s, "web", card.Action.Push.State, "", nil)
+			var titles []string
+			var text strings.Builder
+			for n := 0; n < count; n++ {
+				for _, sec := range page.Sections {
+					if sec.Title != "章节" {
+						continue
+					}
+					for _, item := range sec.Items {
+						if strings.HasSuffix(item.Key, "-title") {
+							titles = append(titles, item.Text)
+						}
+						text.WriteString(item.Text)
+					}
+				}
+				next := rdButtonByKey(page, "rd-digest-next")
+				if next == nil {
+					break
+				}
+				page = journalCall(t, s, "web", page.State, next.Action.ID, nil)
+			}
+			if len(titles) != count || hub.callCount() != 0 {
+				t.Fatalf("detail titles=%v model calls=%d", titles, hub.callCount())
+			}
+			for i, c := range d.Chapters {
+				if titles[i] != c.Title || strings.Contains(text.String(), c.Summary) != (i != 2) {
+					t.Fatalf("unexpected chapter %d title or summary", i)
+				}
+			}
+			const placeholder = "本章无可用安全摘要，原文见逐句原文。"
+			if strings.Count(text.String(), placeholder) != 1 || strings.Contains(text.String(), "保密") || strings.Contains(text.String(), "音响已核对") {
+				t.Fatal("blocked chapter must show only its heading, time and safe placeholder")
+			}
+			t.Logf("Web | %s | %s | 章节：%s | 占位 1 处 | 模型调用 %d", card.Title, card.Subtitle, strings.Join(titles, "、"), hub.callCount())
+		})
+	}
+}
+
+func rdStoredTimelineRecords(t *testing.T, s *importer, clock *rdClock, start time.Time, count int) {
+	t.Helper()
+	rdActivate(t, s)
+	clock.add(time.Second)
+	digests := make(map[string]recordDigest)
+	for i := range count {
+		title := fmt.Sprintf("验收进度%02d", i+1)
+		id, clips := rdNewRecord(t, s, title, []string{"整理验收记录。", "核对测试结果。"}, start.Add(time.Duration(i)*time.Minute))
+		keys := []string{clips[0].Key, clips[1].Key}
+		digests[id] = recordDigest{
+			Title: title, Summary: digestFact{Text: "整理验收记录。", Evidence: keys},
+			Chapters: []recordChapter{{Title: "验收讨论", Summary: "核对测试结果。", StartID: keys[0], EndID: keys[1], Evidence: keys}},
+		}
+	}
+	rdObserve(t, s)
+	clock.add(16 * time.Minute)
+	store := s.digest.store
+	for range count {
+		claim := recordStateTestClaim(t, store)
+		recordStateTestComplete(t, store, claim, digests[claim.RecordKey])
+	}
+}
+
+func rdTimelineCards(t *testing.T, v *wire.View) []wire.Component {
+	t.Helper()
+	var cards []wire.Component
+	for _, sec := range v.Sections {
+		for _, c := range sec.Items {
+			if strings.HasPrefix(c.Key, "rd2t-") && strings.HasSuffix(c.Key, "-row") {
+				if c.Action == nil || c.Action.ID != "detail" || c.Action.Push == nil || c.Action.Push.State == "" {
+					t.Fatalf("orphan timeline card %q", c.Title)
+				}
+				cards = append(cards, c)
+			}
+		}
+	}
+	return cards
+}
+
+func TestRecordDigestTimelineAcrossMidnight(t *testing.T) {
+	s, hub, clock := rdDigestEnv(t)
+	today := todayInZone(zoneOf("Asia/Shanghai"))
+	yesterday := today.AddDate(0, 0, -1)
+	s.portal.since = yesterday.UnixMilli()
+	rdStoredTimelineRecords(t, s, clock, today.Add(-time.Second), 1)
+	v := journalCall(t, s, "web", "", "date", map[string]string{"date": yesterday.Format(time.DateOnly)})
+	cards := rdTimelineCards(t, v)
+	if len(cards) != 1 || cards[0].Title != "验收进度01" {
+		t.Fatalf("expected one card on the start day, got %d", len(cards))
+	}
+	detail := journalCall(t, s, "web", cards[0].Action.Push.State, "", nil)
+	if !strings.Contains(allText(detail), "验收讨论") {
+		t.Fatal("cross-midnight card did not open the original session")
+	}
+	next := journalCall(t, s, "web", v.State, "later", nil)
+	if len(rdTimelineCards(t, next)) != 0 || strings.Contains(allText(next), "智记时间线") || hub.callCount() != 0 {
+		t.Fatal("cross-midnight session repeated on its end day or browsing called the model")
+	}
+}
+
+func TestRecordDigestTimelinePagingAndNodeBudget(t *testing.T) {
+	s, hub, clock := rdDigestEnv(t)
+	day := todayInZone(zoneOf("Asia/Shanghai"))
+	s.portal.since = day.UnixMilli()
+	rdStoredTimelineRecords(t, s, clock, day.Add(time.Hour), 40)
+	// Extra sessions without digests exercise the expanded stream's node cap.
+	for i := range 65 {
+		rdNewRecord(t, s, fmt.Sprintf("raw-%d", i), []string{"记录原文。"}, day.Add(2*time.Hour+time.Duration(i)*time.Minute))
+	}
+	for _, platform := range []string{"android", "web"} {
+		t.Run(platform, func(t *testing.T) {
+			v := journalCall(t, s, platform, ext.EncodeState(readerState{Page: 100}), "", nil)
+			seen := 0
+			for page, want := range []int{19, 19, 2} {
+				cards := rdTimelineCards(t, v)
+				if len(cards) != want || rdButtonByKey(v, "t-continue") == nil {
+					t.Fatalf("page %d has %d cards or lost the continuation row", page+1, len(cards))
+				}
+				for _, card := range cards {
+					seen++
+					if card.Title != fmt.Sprintf("验收进度%02d", seen) {
+						t.Fatalf("unexpected card %q at position %d", card.Title, seen)
+					}
+				}
+				next := rdButtonByKey(v, "rd-timeline-next")
+				prev := rdButtonByKey(v, "rd-timeline-prev")
+				if (prev != nil) != (page > 0) || (next != nil) != (page < 2) {
+					t.Fatalf("wrong controls on page %d", page+1)
+				}
+				if next != nil {
+					v = journalCall(t, s, platform, v.State, next.Action.ID, nil)
+				}
+			}
+			back := journalCall(t, s, platform, v.State, recordDigestTimelinePrevID, nil)
+			if cards := rdTimelineCards(t, back); len(cards) != 19 || cards[0].Title != "验收进度20" {
+				t.Fatal("previous timeline page did not restore records 20–38")
+			}
+			reset := journalCall(t, s, platform, back.State, "earlier", nil)
+			reset = journalCall(t, s, platform, reset.State, "later", nil)
+			if cards := rdTimelineCards(t, reset); len(cards) != 19 || cards[0].Title != "验收进度01" || hub.callCount() != 0 {
+				t.Fatal("date navigation did not reset paging or triggered a model call")
+			}
+			stale := journalCall(t, s, platform, ext.EncodeState(readerState{TimelinePage: 500}), "", nil)
+			if cards := rdTimelineCards(t, stale); len(cards) != 2 || cards[0].Title != "验收进度39" || hub.callCount() != 0 {
+				t.Fatal("stale timeline page did not resolve to the last available page")
+			}
+			t.Logf("%s | %d cards | 19 + 19 + 2 | model calls=%d", platform, seen, hub.callCount())
+		})
+	}
+}
+
 func TestRecordDigestModelCallBudget(t *testing.T) {
 	hub := &rdModelHub{reply: func(_ int, p wire.ModelCompleteParams) (string, error) {
 		if p.MaxTokens != 8192 || p.TimeoutSeconds != 90 {
@@ -1080,19 +1268,35 @@ func TestRecordDigestIntegrationHistoricalFallbackAttribution(t *testing.T) {
 		}
 	}
 	check(d.Title, d.Summary.Text)
-	if len(d.Chapters) == 0 {
-		t.Fatal("missing safe chapter replacement")
-	}
 	for _, chapter := range d.Chapters {
 		check(chapter.Title, chapter.Summary)
 	}
 }
 
+func TestRecordDigestIntegrationStoredFallbackMatchesDisplay(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want int
+	}{
+		{"同事负责方案。", 0}, // Neutral time label.
+		{"待办清单。", 0},   // A literal source phrase forbidden in headings.
+		{"测试回归结果。", 1},
+	} {
+		d, clips := rdRunHistoricalFallback(t, []string{tc.text})
+		lines := []digestLine{{ID: clips[0].Key, Text: clips[0].Text, At: clips[0].At, End: clips[0].End}}
+		idx, order := recordDisplayV2LineIndex(lines)
+		resolved := recordDisplayV2ResolveChapters(recordDigestV2DisplayChapters(d.Chapters, lines), idx, order, recordDisplayV2ChapterEvidencePer)
+		if len(d.Chapters) != tc.want || len(resolved) != tc.want || d.Title == "" || d.Summary.Text == "" {
+			t.Fatalf("stored %d, displayed %d, want %d", len(d.Chapters), len(resolved), tc.want)
+		}
+	}
+}
+
 func TestRecordDigestHistoricalFallbackRechecksNeutralText(t *testing.T) {
-	lines := []digestLine{{ID: "clip-1", Text: "同事负责方案。", At: 60000, End: 120000}}
+	lines := []digestLine{{ID: "clip-1", Text: "同事负责方案。", At: 1767225660000, End: 1767225720000}}
 	d, ok := recordDigestHistoricalFallback(lines)
-	if !ok || len(d.Chapters) != 1 || d.Chapters[0].Title != "片段回顾 · 00:01" || d.Chapters[0].Summary != "该时段覆盖 00:01 至 00:02，原文可展开查看。" {
-		t.Fatalf("unsafe attribution did not fall back to time labels: %+v", d)
+	if !ok || d.Chapters != nil || d.Title != "片段回顾 · 00:01" || d.Summary.Text == "" {
+		t.Fatalf("expected a safe record without unsupported time headings: %+v", d)
 	}
 	if _, ok := recordDigestHistoricalFallbackWithSecrets(lines, []string{"该时段覆盖"}); ok {
 		t.Fatal("accepted replacement chapter containing a known secret")
@@ -1422,7 +1626,7 @@ func TestRecordDigestIntegrationManifestDisclosureAndGates(t *testing.T) {
 	if meta.Version != expectedManifestVersion {
 		t.Fatalf("version=%q", meta.Version)
 	}
-	// Keep the original 16 keys in 0.7.38 so older binaries can still read
+	// Keep the original 16 keys in 0.7.39 so older binaries can still read
 	// the saved configuration after a rollback.
 	if len(meta.Configuration.Properties) != 16 {
 		t.Fatalf("configuration keys=%d want 16", len(meta.Configuration.Properties))

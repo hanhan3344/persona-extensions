@@ -344,16 +344,9 @@ func recordDisplayV2ResolveFact(f digestFact, idx map[string]recordDisplayV2Line
 	return recordDisplayV2Fact{text: text, evidence: evs}, true
 }
 
-// recordDisplayV2ResolveChapters validates the caller-supplied chapter list
-// atomically. The concatenation of chapter line ids must equal the ordered
-// ids of all structurally valid input lines exactly once — no gap, overlap,
-// reorder or unknown id — otherwise the whole list is dropped (never a
-// partial or re-aligned partition). Each chapter additionally needs a safe
-// grounded title (chapter terms must appear in the chapter's own transcript
-// lines, using the verified baseline heading rules) and, when a summary is
-// present, valid summary evidence contained inside that same chapter. Any
-// single violation drops the entire chapter list; chapters are never
-// fabricated or repaired by this layer.
+// recordDisplayV2ResolveChapters requires an exact source-order partition,
+// grounded safe titles and evidence confined to each chapter. A structural
+// violation rejects the partition. A filtered fact hides only its own summary.
 func recordDisplayV2ResolveChapters(in []recordDisplayV2Chapter, idx map[string]recordDisplayV2Line, order []string, evidencePer int) []recordDisplayV2ChapterOut {
 	if len(in) == 0 || len(in) > maxRecapChapters || len(order) == 0 {
 		return nil
@@ -388,13 +381,15 @@ func recordDisplayV2ResolveChapters(in []recordDisplayV2Chapter, idx map[string]
 				o.end = l.end
 			}
 		}
-		// Title: bounded, safe, and grounded in this chapter's own lines.
-		title, ok := recordDisplayV2CleanText(c.Title, recordDisplayV2TitleRunes)
-		if !ok || !recordDisplayV2GroundedHeading(title, c.Lines, idx) {
+		// Validate the raw title before whitespace normalization can hide controls.
+		if strings.ContainsFunc(c.Title, unicode.IsControl) {
 			return nil
 		}
-		o.title = title
-		if c.Summary.Text != "" || len(c.Summary.Evidence) > 0 {
+		title, ok := recordDisplayV2CleanText(c.Title, recordDisplayV2TitleRunes)
+		if !ok || (c.Summary.Text != "") != (len(c.Summary.Evidence) != 0) {
+			return nil
+		}
+		if c.Summary.Text != "" {
 			inside := map[string]bool{}
 			for _, id := range c.Lines {
 				inside[id] = true
@@ -404,41 +399,57 @@ func recordDisplayV2ResolveChapters(in []recordDisplayV2Chapter, idx map[string]
 					return nil
 				}
 			}
-			f, ok := recordDisplayV2ResolveFact(c.Summary, idx, evidencePer)
-			if !ok {
-				return nil
+			// Keep the entire fact hidden if even one quote is blocked.
+			if f, ok := recordDisplayV2ResolveFact(c.Summary, idx, evidencePer); ok {
+				o.summary = &f
 			}
-			o.summary = &f
 		}
+		if !recordDisplayV2GroundedHeading(title, c, idx) {
+			return nil
+		}
+		o.title = title
 		out = append(out, o)
 	}
 	return out
 }
 
-// recordDisplayV2GroundedHeading ports the verified baseline chapter heading
-// rule (recap_chapters.go supportedHeading): the title's Han bigrams and
-// whole words must literally recur in the chapter's own transcript lines.
-func recordDisplayV2GroundedHeading(title string, ids []string, idx map[string]recordDisplayV2Line) bool {
+// Evidence membership has already been checked. Match full chapter lines,
+// never the clipped quotes. A paraphrase can link a heading to its source
+// through a shared summary term only if the summary also matches that source.
+func recordDisplayV2GroundedHeading(title string, c recordDisplayV2Chapter, idx map[string]recordDisplayV2Line) bool {
 	if title == "" || strings.TrimSpace(title) != title || strings.ContainsAny(title, "…\\") ||
 		utf8.RuneCountInString(title) > 28 || recordDisplayV2UnsafeHeadingRe.MatchString(title) ||
 		strings.ContainsFunc(title, func(r rune) bool { return unicode.Is(unicode.Cf, r) }) {
 		return false
 	}
 	words := terms(title)
+	if len(words) == 0 {
+		return false
+	}
+	need := min(2, len(words))
+	if c.Summary.Text != "" {
+		need = 1
+	}
 	found := map[string]bool{}
-	for _, id := range ids {
-		l, ok := idx[id]
-		if !ok {
-			continue
-		}
-		text := strings.ToLower(recordDisplayV2ClipText(l.text, 128))
+	for _, id := range c.Lines {
+		text := strings.ToLower(idx[id].text)
 		for _, w := range words {
 			if strings.Contains(text, w) {
 				found[w] = true
-				if len(found) >= min(3, len(words)) {
+				if len(found) >= need {
 					return true
 				}
 			}
+		}
+	}
+	summary := strings.ToLower(c.Summary.Text)
+	if summary == "" || !containsAnyWord(summary, words) {
+		return false
+	}
+	summaryTerms := recordModelSalientTerms(summary)
+	for _, id := range c.Lines {
+		if recordModelTermIntersects(summaryTerms, recordModelSalientTerms(idx[id].text)) {
+			return true
 		}
 	}
 	return false

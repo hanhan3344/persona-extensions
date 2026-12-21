@@ -62,7 +62,7 @@ func growAtEnd(v *wire.View, what string) {
 	last := &v.Sections[len(v.Sections)-1]
 	last.More = &wire.More{Title: "继续加载" + what, Action: wire.Action{ID: "more"}}
 }
-func dayStream(v *wire.View, groups []segment, z *time.Location, st *readerState, title, day string) {
+func dayStream(v *wire.View, groups []segment, z *time.Location, st *readerState, title, day string, budget int) {
 	if len(groups) == 0 {
 		sec := part(title, prose("这一天还没有同步的转写。"))
 		sec.Key = "day-empty"
@@ -75,7 +75,7 @@ func dayStream(v *wire.View, groups []segment, z *time.Location, st *readerState
 	}
 	start := st.Offset
 	// Reserve room for management and a time-range link on exceptionally busy days.
-	stop := min(len(groups), start+(journalNodes-5)/3)
+	stop := min(len(groups), start+(budget-5)/3)
 	end := min(stop, start+(st.Page+1)*segmentPage)
 	for i := start; i < end; i++ {
 		g := groups[i]

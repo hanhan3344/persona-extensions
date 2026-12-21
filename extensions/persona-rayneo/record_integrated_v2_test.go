@@ -185,6 +185,78 @@ func TestIntegratedV2DetailAndTimelineShowFourGroundedChapters(t *testing.T) {
 	}
 }
 
+func TestRecordDisplayV2ChapterHeadingGrounding(t *testing.T) {
+	for _, tc := range []struct {
+		name, title, line, summary string
+		want                       bool
+	}{
+		{"one source term", "投影调整", "打开投影仪。", "投影仪已经开启。", true},
+		{"late term", "亮度调整", strings.Repeat("背景内容。", 32) + "屏幕亮度偏低。", "屏幕偏暗。", true},
+		{"grounded paraphrase", "设备使用", "幕布亮度偏低。", "设备的幕布亮度偏低。", true},
+		{"invented paraphrase", "火箭发射", "幕布亮度偏低。", "火箭发射成功。", false},
+		{"unrelated title", "火箭发射", "幕布亮度偏低。", "幕布亮度偏低。", false},
+		{"no summary two terms", "屏幕亮度", "屏幕偏暗，亮度很低。", "", true},
+		{"no summary short title", "屏幕", "查看屏幕。", "", true},
+		{"no summary single hit", "屏幕调整", "查看屏幕。", "", false},
+		{"no terms", "屏", "查看屏幕。", "", false},
+		{"unsafe attribution", "机主使用屏幕", "查看屏幕。", "查看屏幕。", false},
+		{"unsafe promise", "承诺调整屏幕", "查看屏幕。", "查看屏幕。", false},
+		{"unsafe time", "屏幕调整3点", "查看屏幕。", "查看屏幕。", false},
+		{"unsafe link", "屏幕 https://example.org", "查看屏幕。", "查看屏幕。", false},
+		{"line break", "屏幕\n调整", "查看屏幕。", "查看屏幕。", false},
+		{"hidden control", "屏幕\u200b调整", "查看屏幕。", "查看屏幕。", false},
+		{"ellipsis", "屏幕…", "查看屏幕。", "查看屏幕。", false},
+		{"too long", strings.Repeat("屏幕", 15), "查看屏幕。", "查看屏幕。", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := integratedV2Lines(time.UnixMilli(1800000000000), 2)
+			lines[1].Text = tc.line
+			idx, order := recordDisplayV2LineIndex(lines)
+			chapters := []recordDisplayV2Chapter{
+				{Title: "项目立项", Lines: order[:1]},
+				{Title: tc.title, Lines: order[1:]},
+			}
+			if tc.summary != "" {
+				chapters[1].Summary = digestFact{Text: tc.summary, Evidence: order[1:]}
+			}
+			got := recordDisplayV2ResolveChapters(chapters, idx, order, recordDisplayV2ChapterEvidencePer)
+			if tc.want && len(got) != 2 || !tc.want && got != nil {
+				t.Fatalf("resolved %d chapters, want full partition=%t", len(got), tc.want)
+			}
+		})
+	}
+}
+
+func TestRecordDisplayV2ChapterPrivacyAndEvidence(t *testing.T) {
+	lines := integratedV2Lines(time.UnixMilli(1800000000000), 16)
+	lines[5].Text = "保密样例不应展示。"
+	chapters := integratedV2FourChapters(16)
+	chapters[2].Summary = "发布包包含保密资料。"
+	in, ok := recordDigestV2DisplayInput(strings.Repeat("a", 64), integratedV2Digest(lines, chapters), lines, "", "")
+	if !ok {
+		t.Fatal("invalid fixture")
+	}
+	idx, order := recordDisplayV2LineIndex(lines)
+	resolve := func() []recordDisplayV2ChapterOut {
+		return recordDisplayV2ResolveChapters(in.Chapters, idx, order, recordDisplayV2ChapterEvidencePer)
+	}
+	got := resolve()
+	if len(got) != 4 || got[0].summary == nil || got[1].summary != nil || got[2].summary != nil || got[3].summary == nil {
+		t.Fatalf("expected only the blocked quote and blocked summary to be hidden, got %d chapters", len(got))
+	}
+	for _, id := range []string{lines[0].ID, "missing", ""} {
+		in.Chapters[2].Summary.Evidence = []string{lines[8].ID, id}
+		if resolve() != nil {
+			t.Fatalf("blocked summary concealed out-of-chapter evidence %q", id)
+		}
+	}
+	in.Chapters[2].Summary.Evidence = []string{lines[8].ID}
+	in.Chapters[2].Lines[0] = lines[7].ID
+	if resolve() != nil {
+		t.Fatal("overlapping chapter partition accepted")
+	}
+}
+
 func TestIntegratedV2LongRecordCoveragePaginationAndZeroModelBrowse(t *testing.T) {
 	lines := integratedV2Lines(time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC), 128)
 	chapters := integratedV2ManyChapters(128)

@@ -22,10 +22,14 @@ type readerState struct {
 	Start          int    `json:",omitempty"`
 	ListPage       int    `json:",omitempty"`
 	DigestPage     int    `json:",omitempty"`
+	TimelinePage   int    `json:",omitempty"` // zero-based, independent of day-stream expansion
 }
 
 func (st readerState) valid() bool {
 	if st.Start < 0 || st.Start > 1000000 || st.ListPage < 0 || st.ListPage > 100000 || st.DigestPage < 0 || st.DigestPage > 100000 || st.Page < 0 || st.Page > 100000 || st.Offset < 0 || st.Offset > 1000000 {
+		return false
+	}
+	if st.TimelinePage < 0 || st.TimelinePage > 100000 || st.TimelinePage != 0 && (st.Key != "" || st.Mode != "") {
 		return false
 	}
 	if st.Key != "" && !hexKey.MatchString(st.Key) {
@@ -198,10 +202,19 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		case "today":
 			d = today
 		}
-		st.Page, st.Offset = 0, 0
+		st.Page, st.Offset, st.TimelinePage = 0, 0, 0
 		st.Day = d.Format(time.DateOnly)
 		if d.Equal(today) {
 			st.Day = ""
+		}
+	case recordDigestTimelineNextID, recordDigestTimelinePrevID:
+		if !s.cfg.Gateway || !s.digest.enabled.Load() || st.Key != "" || st.Mode != "" || len(r.Values) != 0 {
+			return nil, invalidPage()
+		}
+		if a == recordDigestTimelineNextID {
+			st.TimelinePage = min(st.TimelinePage+1, 100000)
+		} else {
+			st.TimelinePage = max(st.TimelinePage-1, 0)
 		}
 	case recordDigestJournalNextID, recordDigestJournalPrevID:
 		if !s.cfg.Gateway || !s.digest.enabled.Load() || st.Key == "" || st.Mode != "" || len(r.Values) != 0 {
@@ -319,16 +332,21 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 				}
 			}
 		}
-		dayStream(v, groups, z, &st, dayTitle, d.Format(time.DateOnly))
+		day := d.Format(time.DateOnly)
+		timeline, info := s.recordDigestTimelineSections(z, day, groups, st.TimelinePage+1)
+		st.TimelinePage = max(0, info.Page-1)
+		budget := journalNodes
+		for _, sec := range timeline {
+			budget -= 1 + len(sec.Items)
+		}
+		dayStream(v, groups, z, &st, dayTitle, day, budget)
 		if r.Platform == "android" {
 			v.Sections[0].Title = "时间线  ·  " + utcLabel(d)
 		}
 		if s.cfg.Gateway {
 			v.Title = "智记 · 官方转写"
 			v.Sections[0].Title = "官方转写 · " + dayTitle
-			if ts := s.recordDigestTimelineSections(r, z, d.Format(time.DateOnly), groups); len(ts) > 0 {
-				v.Sections = append(v.Sections, ts...)
-			}
+			v.Sections = append(v.Sections, timeline...)
 		}
 		manage := part("", wire.Component{Key: "t-manage", Type: "row", Title: "时间线管理", Icon: "settings", Action: nav("manage", "时间线管理", readerState{Mode: "manage", Binding: hashID(base)})})
 		manage.Key = "manage"
