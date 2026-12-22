@@ -35,6 +35,12 @@ func (st readerState) valid() bool {
 	if st.Key != "" && !hexKey.MatchString(st.Key) {
 		return false
 	}
+	if st.Mode == "chapter_raw" {
+		return st.Key != "" && hexKey.MatchString(st.Chapter) && !st.Expanded && st.Start == 0 && st.ListPage == 0 && st.DigestPage == 0
+	}
+	if st.Mode == "unorganized" && st.Key != "" {
+		return false
+	}
 	if st.Mode == "chapters" {
 		return st.Key != "" && (st.Chapter == "" || hexKey.MatchString(st.Chapter)) && (!st.Expanded || st.Chapter != "") && (st.Expanded || st.Offset == 0)
 	}
@@ -167,6 +173,9 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 	if r.DecodeState(&st) != nil || !st.valid() {
 		return nil, invalidPage()
 	}
+	if !s.cfg.Gateway && (st.Mode == "chapter_raw" || st.Mode == "unorganized") {
+		return nil, invalidPage()
+	}
 	d := today
 	if st.Day != "" {
 		var err error
@@ -178,6 +187,14 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 	a := ""
 	if act {
 		a = r.Action
+	}
+	if s.cfg.Gateway && st.Mode == "chapters" {
+		// Old inline chapter anchors and offsets do not address the merged view.
+		st = readerState{Day: st.Day, Key: st.Key}
+		switch a {
+		case "chapter", "collapse", "expand", "more", "next", "prev":
+			a = ""
+		}
 	}
 	switch a {
 	case "earlier", "later", "today", "date", "week":
@@ -225,7 +242,8 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		a = ""
 	case "more", "next", "prev":
 		// A stale action from before the upgrade must never shrink the list.
-		if st.Mode == "manage" || st.Key == "" && st.Mode != "" || st.Key != "" && st.Mode != "raw" && st.Mode != "" && st.Mode != "chapters" {
+		if st.Key == "" && st.Mode != "" && st.Mode != "unorganized" ||
+			st.Key != "" && st.Mode != "raw" && st.Mode != "" && st.Mode != "chapters" && st.Mode != "chapter_raw" {
 			return nil, invalidPage()
 		}
 		if st.Mode == "chapters" && !st.Expanded {
@@ -234,7 +252,7 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 			st.Page = min(st.Page+1, 100000)
 		}
 	case "tab", "chapter", "collapse", "expand":
-		if st.Key == "" || !st.navigate(a, r.Values) {
+		if st.Key == "" || !st.navigate(a, r.Values, s.cfg.Gateway) {
 			return nil, invalidPage()
 		}
 		a = ""
@@ -304,6 +322,9 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		v.Sections = []wire.Section{part("本地保存", prose("插件仅保留当前绑定设备近 30 天的时间线副本，包含逐句文字，不保存音频。清除副本与删除知识库文档互相独立。"), del)}
 		v.Sections[0].Key = "storage"
 		v.Sections[0].Items[0].Key = "retention"
+	} else if st.Mode == "unorganized" {
+		v.Title = "未整理转写"
+		s.gatewayDayStream(v, groups, z, &st, v.Title, d.Format(time.DateOnly))
 	} else if st.Key == "" {
 		if st.Mode != "" {
 			return nil, invalidPage()
@@ -314,18 +335,25 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 			v.RefreshAfter = 120
 		}
 		dayTitle := d.Format("2006年1月2日")
+		sep := "  ·  "
+		if s.cfg.Gateway && len(groups) > 0 {
+			sep = " · "
+		}
 		if d.Equal(today) {
-			dayTitle = "今天  ·  " + dayTitle
+			dayTitle = "今天" + sep + dayTitle
 		} else if d.Equal(today.AddDate(0, 0, -1)) {
-			dayTitle = "昨天  ·  " + dayTitle
+			dayTitle = "昨天" + sep + dayTitle
 		}
 		v.Filter = calendar(d, today)
 		v.Tabs = weekTabs(d, today)
-		dayTitle += "  ·  " + utcLabel(d)
+		dayTitle += sep + utcLabel(d)
 		st.TimelinePage = 0
 		s.dayStream(v, groups, z, &st, dayTitle, d.Format(time.DateOnly))
 		if r.Platform == "android" {
 			v.Sections[0].Title = "时间线  ·  " + utcLabel(d)
+			if s.cfg.Gateway && len(groups) > 0 {
+				v.Sections[0].Title = "智记时间线 · " + utcLabel(d)
+			}
 		}
 		manage := part("", wire.Component{Key: "t-manage", Type: "row", Title: "时间线管理", Icon: "settings", Action: nav("manage", "时间线管理", readerState{Mode: "manage", Binding: hashID(base)})})
 		manage.Key = "manage"
@@ -382,7 +410,14 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		} else if a != "" && a != "more" && a != "next" && a != "prev" && a != "refresh" {
 			return nil, invalidPage()
 		}
-		if st.Mode == "raw" {
+		if s.cfg.Gateway && st.Mode == "chapter_raw" {
+			p := s.gatewayDigestView(g)
+			if err := gatewayChapterTranscript(v, g, p.chapters, z, &st); err != nil {
+				return nil, err
+			}
+		} else if s.cfg.Gateway && st.Mode == "raw" {
+			gatewayTranscript(v, g, z, &st)
+		} else if st.Mode == "raw" {
 			transcript(v, g, z, &st)
 		} else if st.Mode == "" || st.Mode == "chapters" {
 			var p recordDisplayV2Prepared
@@ -392,11 +427,7 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 				g.topics = g.chapters()
 			}
 			s.episodeHeader(v, g, z, st, warning, p)
-			if st.Mode == "chapters" && len(p.chapters) > 0 {
-				if err := gatewayChapterStream(v, g, p.chapters, z, &st); err != nil {
-					return nil, err
-				}
-			} else if st.Mode == "chapters" {
+			if st.Mode == "chapters" {
 				if err := chapterStream(v, g, z, &st); err != nil {
 					return nil, err
 				}
