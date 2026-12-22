@@ -64,7 +64,7 @@ func checkVisualLayout(t *testing.T, v *wire.View, platform string) {
 		if wide {
 			want := wire.PaneMain
 			switch sec.Key {
-			case "overview-day", "review-day", "episode", "decisions", "followups", "raw-link", "manage", "unorganized":
+			case "overview-day", "episode", "decisions", "followups", "raw-link", "manage", "unorganized":
 				want = wire.PaneSide
 			}
 			if sec.Pane != want {
@@ -99,7 +99,7 @@ func TestGatewayVisualDay(t *testing.T) {
 	fact := recordDisplayV2Fact{text: "核对场地。"}
 	for i, h := range []int{8, 9, 10, 12, 14, 18} {
 		at := int64(h * 3600000)
-		g := segment{Key: hashID(fmt.Sprint(i)), Scene: "unknown", From: at, To: at + int64([]int{0, 5, 25, 1, 4, 4}[i])*60000}
+		g := segment{Key: hashID(fmt.Sprint(i)), Scene: "unknown", From: at, To: at + int64([]int{0, 5, 30, 1, 4, 4}[i])*60000}
 		p := recordDisplayV2Prepared{title: fmt.Sprintf("记录%d", i), summary: &fact}
 		switch i {
 		case 1:
@@ -108,7 +108,7 @@ func TestGatewayVisualDay(t *testing.T) {
 			p.decisions = []recordDisplayV2Fact{fact}
 			p.followups = []recordDisplayV2Fact{fact}
 		case 4:
-			g.Lines = make([]line, 80)
+			g.Lines = make([]line, 150)
 			for range 5 {
 				p.chapters = append(p.chapters, recordDisplayV2ChapterOut{title: "地铁路线"})
 			}
@@ -158,5 +158,313 @@ func TestGatewayVisualPrompt(t *testing.T) {
 		if !strings.Contains(recordModelOutputRules, phrase) {
 			t.Error(phrase)
 		}
+	}
+}
+
+func TestGatewayVisualPolishRowsAndLayout(t *testing.T) {
+	z := zoneOf("Asia/Shanghai")
+	day := time.Date(2026, 1, 2, 0, 0, 0, 0, z)
+	at := func(h, m int) int64 {
+		return day.Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute).UnixMilli()
+	}
+	fact := func(s string) *recordDisplayV2Fact { return &recordDisplayV2Fact{text: s} }
+	regular := recordDisplayV2Prepared{title: "常规讨论", summary: fact("沟通日常安排。"),
+		chapters: []recordDisplayV2ChapterOut{{title: "广播"}, {title: "全部"}}}
+	shortEntry := recordDisplayV2Prepared{title: "短片段", summary: fact("短要点。")}
+	longEntry := recordDisplayV2Prepared{title: "长句片段", summary: fact("上午核对了场地。下午检查了灯光。更正，活动已取消。")}
+	deepEntry := recordDisplayV2Prepared{title: "架构讨论", summary: fact("梳理服务接口与部署。"),
+		chapters: []recordDisplayV2ChapterOut{{title: "广播"}, {title: "报站信息"}, {title: "提示"}, {title: "接口梳理"}}}
+	actionEntry := recordDisplayV2Prepared{title: "方案评审", summary: fact("确认方案。"),
+		decisions: []recordDisplayV2Fact{{text: "确定方案。"}},
+		followups: []recordDisplayV2Fact{{text: "复核场地。"}},
+		chapters:  []recordDisplayV2ChapterOut{{title: "方案确认"}, {title: "后续安排"}}}
+	entries := []gatewayEntry{
+		{segment{Key: hashID("c"), Scene: "unknown", From: at(9, 0), To: at(9, 10)}, regular},
+		{segment{Key: hashID("d"), Scene: "unknown", From: at(9, 11), To: at(9, 13), Lines: make([]line, 2)}, shortEntry},
+		{segment{Key: hashID("e"), Scene: "unknown", From: at(9, 14), To: at(9, 16), Lines: make([]line, 3)}, longEntry},
+		{segment{Key: hashID("a"), Scene: "meeting", From: at(11, 25), To: at(11, 55), Lines: make([]line, 10)}, deepEntry},
+		{segment{Key: hashID("b"), Scene: "meeting", From: at(11, 56), To: at(11, 57), Lines: make([]line, 4)}, actionEntry},
+	}
+	wantLevels := []gatewayLevel{standard, brief, brief, focus, focus}
+	for i, e := range entries {
+		if e.level() != wantLevels[i] {
+			t.Fatalf("level %d = %v", i, e.level())
+		}
+	}
+	for _, platform := range rdJournalPlatforms {
+		t.Run(platform, func(t *testing.T) {
+			v := &wire.View{Title: "智记"}
+			st := readerState{}
+			gatewayDayPage(v, entries, nil, z, &st, "今天", day.Format(time.DateOnly))
+			fitJournal(v, platform)
+			checkVisualView(t, v)
+			checkVisualLayout(t, v, platform)
+			overview := v.Sections[0]
+			if overview.Key != "overview-day" || overview.Title != "当天速览" {
+				t.Fatal("overview title", overview.Title)
+			}
+			head, stats := overview.Items[0], overview.Items[1]
+			if head.Subtitle != "09:00 – 11:57 · UTC+8" || len(head.Badges) != 4 ||
+				head.Badges[0].Text != "1 项决定" || head.Badges[1].Text != "1 项后续待核对" || head.Badges[2].Text != "2 场重点" || head.Badges[3].Text != "5 条智记" {
+				t.Fatal("header", head.Subtitle, head.Badges)
+			}
+			if stats.Stats[0].Value != "45 分钟" || stats.Stats[1].Value != "2 场" || stats.Stats[1].Detail != "" ||
+				stats.Stats[2].Value != "8 章" || stats.Stats[3].Value != "2 项" || stats.Stats[3].Tone != wire.ToneCaution {
+				t.Fatal("stats", stats.Stats)
+			}
+			review := v.Sections[1]
+			wantPane := ""
+			if platform == "web" || platform == "mac" {
+				wantPane = wire.PaneMain
+			}
+			if review.Key != "review-day" || v.Sections[2].Key != "highlights" || review.Pane != wantPane {
+				t.Fatal("review order or pane", review.Key, review.Pane)
+			}
+			if platform != "android" && (review.Icon != "bell" || review.IconColor != "amber") {
+				t.Fatal("review icon", review.Icon, review.IconColor)
+			}
+			wantReview := []struct {
+				icon, title, badge, sub string
+				tone                    string
+			}{
+				{"bell", "复核场地。", "待核对", "11:56 · 方案评审", wire.ToneCaution},
+				{"check", "确定方案。", "决定", "11:56 · 方案评审", wire.TonePositive},
+			}
+			if len(review.Items) != len(wantReview) {
+				t.Fatal("review items", len(review.Items))
+			}
+			for i, want := range wantReview {
+				row := review.Items[i]
+				if row.Key != fmt.Sprintf("review-%d", i) || row.Value != "" || row.Title != want.title || row.Subtitle != want.sub || row.Badge == nil || row.Badge.Text != want.badge || row.Badge.Tone != want.tone {
+					t.Fatalf("review row %d: %+v", i, row)
+				}
+				if platform != "android" && row.Icon != want.icon {
+					t.Fatalf("review icon %d: %s", i, row.Icon)
+				}
+			}
+			grid := v.Sections[2].Items[0]
+			if grid.Type != wire.ComponentGrid || len(grid.Tiles) != 4 {
+				t.Fatal("highlights grid")
+			}
+			wantTiles := []struct {
+				title, sub, badge string
+				active            bool
+			}{
+				{"方案评审", "含 1 项决定与 1 项待核对后续 · 2 章", "1 项后续", true},
+				{"架构讨论", "4 章 · 接口梳理", "重点", false},
+				{"常规讨论", "2 章 · 广播", "", false},
+				{"长句片段", "3 条原文", "", false},
+			}
+			for i, want := range wantTiles {
+				tile := grid.Tiles[i]
+				if tile.Key != fmt.Sprintf("highlight-%d", i) || tile.Title != want.title || tile.Subtitle != want.sub || tile.Active != want.active {
+					t.Fatalf("tile %d: %+v", i, tile)
+				}
+				if want.badge == "" {
+					if tile.Badge != nil {
+						t.Fatalf("unexpected tile badge %d", i)
+					}
+				} else if tile.Badge == nil || tile.Badge.Text != want.badge {
+					t.Fatalf("tile badge %d: %+v", i, tile.Badge)
+				}
+			}
+			period := v.Sections[3]
+			if period.Title != "上午 · 09:00 – 11:57 · 5 场" || period.Key != timeKey(entries[0].group.Key, 0)+"-period" {
+				t.Fatal("period header", period.Title)
+			}
+			dividers := 0
+			for _, item := range period.Items {
+				if item.Type == wire.ComponentDivider {
+					dividers++
+				}
+			}
+			if dividers != 4 {
+				t.Fatal("dividers", dividers)
+			}
+			wantRows := []struct {
+				sub, badge, color string
+				hasBadge          bool
+			}{
+				{"09:00 – 09:10 · 10 分钟 · 2 章 · 0 条原文", "", "", false},
+				{"09:11 – 09:13 · 2 分钟 · 短要点。", "", "", false},
+				{"09:14 – 09:16 · 2 分钟 · 3 条原文", "", "", false},
+				{"11:25 – 11:55 · 30 分钟 · 4 章 · 10 条原文", "重点", wire.ColorBlue, true},
+				{"11:56 – 11:57 · 1 分钟 · 2 章 · 4 条原文", "1 项后续", "", true},
+			}
+			for i, want := range wantRows {
+				row := rdButtonByKey(v, timeKey(entries[i].group.Key, i)+"-topic")
+				if row == nil || row.Value != "" || row.Title != entries[i].digest.title || row.Subtitle != want.sub || strings.Contains(row.Subtitle, "内容较长") {
+					t.Fatalf("timeline row %d: %+v", i, row)
+				}
+				if !want.hasBadge {
+					if row.Badge != nil {
+						t.Fatalf("unexpected row badge %d: %+v", i, row.Badge)
+					}
+					continue
+				}
+				if row.Badge == nil || row.Badge.Text != want.badge || platform != "android" && row.Badge.Color != want.color {
+					t.Fatalf("row badge %d: %+v", i, row.Badge)
+				}
+			}
+		})
+	}
+	for _, tc := range []struct {
+		ms   int64
+		want string
+	}{
+		{0, "瞬间"},
+		{(30 * time.Second).Milliseconds(), "30 秒"},
+		{(44 * time.Minute).Milliseconds(), "44 分钟"},
+		{time.Hour.Milliseconds(), "1 小时"},
+		{(5 * time.Hour).Milliseconds(), "5 小时"},
+		{(5*time.Hour + 30*time.Second).Milliseconds(), "5 小时"},
+		{(5*time.Hour + 20*time.Minute).Milliseconds(), "5h 20m"},
+	} {
+		if got := compactDuration(tc.ms); got != tc.want {
+			t.Errorf("compactDuration(%d) = %q, want %q", tc.ms, got, tc.want)
+		}
+	}
+	longEntries := []gatewayEntry{
+		{segment{Key: hashID("h1"), Scene: "unknown", From: at(9, 0), To: at(14, 0)}, recordDisplayV2Prepared{title: "长会", summary: fact("很长。")}},
+		{segment{Key: hashID("h2"), Scene: "unknown", From: at(14, 20), To: at(14, 40)}, recordDisplayV2Prepared{title: "短会", summary: fact("很短。")}},
+	}
+	ov := gatewayOverview(longEntries, z, "今天")
+	if ov.Title != "当天速览" || ov.Items[0].Subtitle != "09:00 – 14:40 · UTC+8" || ov.Items[1].Stats[0].Value != "5h 20m" || ov.Items[1].Stats[1].Detail != "" {
+		t.Fatal("compact overview", ov.Items[0].Subtitle, ov.Items[1].Stats)
+	}
+}
+
+func TestGatewayVisualFocusAndHighlightsRanking(t *testing.T) {
+	fallback := "记录围绕主题展开，已按话题和时间整理，章节内保留对应原文。"
+	local := recordDisplayV2Prepared{title: "本地整理", summary: &recordDisplayV2Fact{text: fallback}}
+	if !isLocalFallbackDigest(local) || isLocalFallbackDigest(recordDisplayV2Prepared{summary: &recordDisplayV2Fact{text: "直接摘要。"}}) || isLocalFallbackDigest(recordDisplayV2Prepared{}) {
+		t.Fatal("local fallback detection")
+	}
+	normal := func(title, summary string, chapters ...int) recordDisplayV2Prepared {
+		p := recordDisplayV2Prepared{title: title, summary: &recordDisplayV2Fact{text: summary}}
+		if len(chapters) > 0 {
+			for i := 0; i < chapters[0]; i++ {
+				p.chapters = append(p.chapters, recordDisplayV2ChapterOut{title: fmt.Sprintf("章节%d", i+1)})
+			}
+		}
+		return p
+	}
+	base := int64(1000000)
+	mk := func(minutes, lines int, p recordDisplayV2Prepared) gatewayEntry {
+		return gatewayEntry{segment{Key: hashID(p.title), From: base, To: base + int64(minutes)*60000, Scene: "unknown", Lines: make([]line, lines)}, p}
+	}
+	withAction := func(p recordDisplayV2Prepared) recordDisplayV2Prepared {
+		p.decisions = []recordDisplayV2Fact{{text: "确定安排。"}}
+		return p
+	}
+	for _, tc := range []struct {
+		name  string
+		entry gatewayEntry
+		want  gatewayLevel
+	}{
+		{"30 min", mk(30, 10, normal("a", "直接摘要。")), focus},
+		{"29 min", mk(29, 10, normal("b", "直接摘要。")), standard},
+		{"5 chapters 150 lines", mk(10, 150, normal("c", "直接摘要。", 5)), focus},
+		{"4 chapters 150 lines", mk(10, 150, normal("d", "直接摘要。", 4)), standard},
+		{"5 chapters 149 lines", mk(10, 149, normal("e", "直接摘要。", 5)), standard},
+		{"local fallback long", mk(60, 200, normal("f", fallback, 6)), standard},
+		{"local fallback brief", mk(2, 2, normal("g", fallback)), brief},
+		{"local fallback action", mk(1, 2, withAction(normal("h", fallback))), focus},
+		{"4 min 29 lines", mk(4, 29, normal("i", "直接摘要。")), brief},
+		{"4 min 30 lines", mk(4, 30, normal("j", "直接摘要。")), standard},
+		{"5 min 10 lines", mk(5, 10, normal("k", "直接摘要。")), standard},
+	} {
+		if got := tc.entry.level(); got != tc.want {
+			t.Errorf("%s: level = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	at := func(h int) int64 { return time.Date(2026, 1, 2, h, 0, 0, 0, time.UTC).UnixMilli() }
+	listed := func(key string, h, minutes, lines, chapters int, p recordDisplayV2Prepared) gatewayEntry {
+		g := segment{Key: hashID(key), From: at(h), To: at(h) + int64(minutes)*60000, Scene: "unknown", Lines: make([]line, lines)}
+		for i := 0; i < chapters; i++ {
+			p.chapters = append(p.chapters, recordDisplayV2ChapterOut{title: fmt.Sprintf("讨论%d", i+1)})
+		}
+		return gatewayEntry{g, p}
+	}
+	bigLocal := listed("big-local", 9, 90, 200, 6, normal("最长的本地整理", fallback))
+	smallNormal := listed("small-normal", 10, 4, 20, 0, normal("短而真实", "直接摘要。"))
+	normalFocus := listed("normal-focus", 11, 30, 10, 0, normal("模型重点", "直接摘要。"))
+	action := listed("action", 12, 2, 5, 0, withAction(normal("含决定", "直接摘要。")))
+	actionLocal := listed("action-local", 13, 2, 5, 0, withAction(normal("含决定的本地整理", fallback)))
+	section := gatewayHighlights([]gatewayEntry{bigLocal, smallNormal, normalFocus, action, actionLocal}, "2026-01-02", time.UTC)
+	tiles := section.Items[0].Tiles
+	if len(tiles) != 4 {
+		t.Fatal("tiles", len(tiles))
+	}
+	wantTitles := []string{"含决定", "含决定的本地整理", "模型重点", "短而真实"}
+	for i, want := range wantTitles {
+		if tiles[i].Title != want {
+			t.Fatalf("tile %d title = %q, want %q", i, tiles[i].Title, want)
+		}
+	}
+	if tiles[0].Subtitle != "含 1 项决定" || !tiles[0].Active || tiles[0].Badge == nil || tiles[0].Badge.Text != "1 项决定" {
+		t.Fatal("actionable tile", tiles[0])
+	}
+	if tiles[3].Subtitle != "20 条原文" || tiles[3].Active {
+		t.Fatal("non-actionable tile", tiles[3])
+	}
+}
+
+func TestGatewayVisualDetailPolish(t *testing.T) {
+	z := zoneOf("Asia/Shanghai")
+	day := time.Date(2026, 1, 2, 0, 0, 0, 0, z)
+	from := day.Add(9 * time.Hour)
+	g := segment{Key: hashID("detail-polish"), Scene: "meeting", From: from.UnixMilli(), To: from.Add(30 * time.Minute).UnixMilli(), Lines: make([]line, 12)}
+	p := recordDisplayV2Prepared{
+		title:   "方案评审",
+		summary: &recordDisplayV2Fact{text: "梳理核心结论。"},
+		decisions: []recordDisplayV2Fact{{text: "确定安排。",
+			evidence: []recordDisplayV2Evidence{{quote: "就按这个安排。", at: from.UnixMilli()}}}},
+		followups: []recordDisplayV2Fact{{text: "复核场地。",
+			evidence: []recordDisplayV2Evidence{{quote: "再核对一下场地。", at: from.Add(time.Minute).UnixMilli()}}}},
+		chapters: []recordDisplayV2ChapterOut{
+			{title: "开场讨论", summary: &recordDisplayV2Fact{text: "说明背景。"}, at: from.UnixMilli(), end: from.Add(2 * time.Minute).UnixMilli(), lineKeys: []string{hashID("l1"), hashID("l2"), hashID("l3")}},
+			{title: "收尾确认", summary: &recordDisplayV2Fact{text: "确认分工。"}, at: from.Add(2 * time.Minute).UnixMilli(), end: from.Add(5 * time.Minute).UnixMilli(), lineKeys: []string{hashID("l4")}},
+		},
+	}
+	s := &importer{cfg: config{Gateway: true}}
+	for _, platform := range rdJournalPlatforms {
+		t.Run(platform, func(t *testing.T) {
+			st := readerState{Key: g.Key, Day: day.Format(time.DateOnly)}
+			v := &wire.View{}
+			s.episodeHeader(v, g, z, st, "", p)
+			gatewaySummaryStream(v, g, p, z, &st)
+			fitJournal(v, platform)
+			checkVisualView(t, v)
+			checkVisualLayout(t, v, platform)
+			head := v.Sections[0].Items[0]
+			if head.Type != wire.ComponentHeader || head.Facts[1].Value != "2 章" || len(head.Badges) != 3 ||
+				head.Badges[0].Text != "1 项决定" || head.Badges[1].Text != "1 项后续待核对" || !strings.Contains(head.Badges[2].Text, "会议") {
+				t.Fatal("header badges or facts", head.Badges, head.Facts)
+			}
+			for _, b := range head.Badges {
+				if strings.Contains(b.Text, "章") {
+					t.Fatal("duplicate chapter badge", b.Text)
+				}
+			}
+			wantRows := []struct {
+				avatar, title, sub string
+				lines              int
+			}{
+				{"01", "开场讨论", "09:00 – 09:02 · 2 分钟 · 3 条原文", 3},
+				{"02", "收尾确认", "09:02 – 09:05 · 3 分钟 · 1 条原文", 1},
+			}
+			for i, want := range wantRows {
+				sec := v.Sections[4+i]
+				if len(sec.Items) != 2 {
+					t.Fatal("chapter section items", i, len(sec.Items))
+				}
+				row := sec.Items[0]
+				if row.Type != "row" || row.Avatar == nil || row.Avatar.Text != want.avatar || row.Title != want.title || row.Value != "" ||
+					row.Subtitle != want.sub || row.Action == nil || row.Action.ID != "chapter_raw" || row.Action.Push == nil || row.Action.Push.Title != want.title {
+					t.Fatalf("chapter row %d: %+v", i, row)
+				}
+			}
+		})
 	}
 }

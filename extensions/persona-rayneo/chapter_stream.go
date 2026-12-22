@@ -83,9 +83,6 @@ func (s *importer) episodeHeader(v *wire.View, g segment, z *time.Location, st r
 			{Icon: "list", Label: "章节", Value: fmt.Sprintf("%d 章", len(p.chapters))},
 			{Icon: "chat", Label: "原文", Value: fmt.Sprintf("%d 条", len(g.Lines))},
 		}}
-		if len(p.chapters) > 0 {
-			header.Badges = append(header.Badges, wire.Badge{Text: fmt.Sprintf("%d 章", len(p.chapters)), Color: wire.ColorBlue})
-		}
 		if g.Scene != "unknown" && validScene(g.Scene) {
 			_, color := (gatewayEntry{g, p}).visual()
 			header.Badges = append(header.Badges, wire.Badge{Text: scene, Color: color})

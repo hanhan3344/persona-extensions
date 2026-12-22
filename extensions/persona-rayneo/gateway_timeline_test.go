@@ -83,19 +83,26 @@ func TestGatewayTimelineFullDayAndInterval(t *testing.T) {
 				t.Fatal("review or chart overflow")
 			}
 			rows := detailRows(v)
-			if len(rows) != 20 || firstMore(v) != nil || rows[0].Value != "04:00 – 04:58" || rows[0].Title != "场地布置1" || rows[19].Value != "23:00 – 23:58" || rows[19].Title != "场地布置20" || v.Sections[len(v.Sections)-1].Footer != gatewayTimelineBoundary {
+			if len(rows) != 20 || firstMore(v) != nil || rows[0].Value != "" || !strings.HasPrefix(rows[0].Subtitle, "04:00 – 04:58 · ") || rows[0].Title != "场地布置1" || rows[19].Value != "" || !strings.HasPrefix(rows[19].Subtitle, "23:00 – 23:58 · ") || rows[19].Title != "场地布置20" || v.Sections[len(v.Sections)-1].Footer != gatewayTimelineBoundary {
 				t.Fatal("the first batch must reach the last digest of the day")
 			}
+			seen := 0
 			for _, sec := range v.Sections {
 				for i, row := range sec.Items {
 					if !strings.HasSuffix(row.Key, "-topic") {
 						continue
 					}
 					items := sec.Items[i:]
-					if row.Subtitle != "58 分钟 · 1 章 · 1 条原文" || row.Badge == nil || row.Badge.Text != "1 项后续" || len(items) < 3 || items[1].Text != "场地布置已核对。" || items[2].Text != "> **待核对后续** · 复核场地。" || items[2].Type != wire.ComponentMarkdown {
-						t.Fatalf("wrong full card %s", row.Key)
+					want := gatewaySpan(entries[seen].group, z) + " · 58 分钟 · 1 章 · 1 条原文"
+					if row.Subtitle != want || row.Value != "" ||
+						row.Badge == nil || row.Badge.Text != "1 项后续" || len(items) < 3 || items[1].Text != "场地布置已核对。" || items[2].Text != "> **待核对后续** · 复核场地。" || items[2].Type != wire.ComponentMarkdown {
+						t.Fatalf("wrong full card %s: %+v", row.Key, row)
 					}
+					seen++
 				}
+			}
+			if seen != 20 {
+				t.Fatal("timeline rows", seen)
 			}
 			v = render(readerState{Page: 100}, len(entries))
 			var tail readerState

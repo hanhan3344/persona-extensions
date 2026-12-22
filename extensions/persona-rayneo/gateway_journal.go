@@ -144,9 +144,10 @@ func gatewayChapterSection(c recordDisplayV2ChapterOut, z *time.Location, st *re
 	anchor := c.lineKeys[0]
 	key := "c" + anchor
 	state := readerState{Day: st.Day, Key: st.Key, Mode: "chapter_raw", Chapter: anchor}
+	when := segment{From: c.at, To: c.end}
 	row := wire.Component{Key: key + "-topic", Type: "row", Avatar: &wire.Avatar{Text: fmt.Sprintf("%02d", idx+1)},
-		Title: c.title, Value: gatewaySpan(segment{From: c.at, To: c.end}, z),
-		Subtitle: fmt.Sprintf("%s · %d 条原文", duration(segment{From: c.at, To: c.end}), len(c.lineKeys)),
+		Title:    c.title,
+		Subtitle: gatewaySpan(when, z) + " · " + fmt.Sprintf("%s · %d 条原文", duration(when), len(c.lineKeys)),
 		Action:   nav("chapter_raw", c.title, state)}
 	text := "本章无可用安全摘要，点击上方可查看本段逐句原文。"
 	if c.summary != nil {

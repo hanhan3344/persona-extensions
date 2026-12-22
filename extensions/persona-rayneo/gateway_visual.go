@@ -33,10 +33,19 @@ const (
 
 func (e gatewayEntry) actionable() bool { return len(e.digest.decisions)+len(e.digest.followups) > 0 }
 
+// A digest built without a model carries this fixed local summary. Keep its
+// weight below model-written digests when ranking the day's highlights.
+func isLocalFallbackDigest(p recordDisplayV2Prepared) bool {
+	return p.summary != nil && strings.HasSuffix(p.summary.text, "已按话题和时间整理，章节内保留对应原文。")
+}
+
 func (e gatewayEntry) level() gatewayLevel {
-	g := e.group
+	g, p := e.group, e.digest
 	ms := g.To - g.From
-	if e.actionable() || ms >= (25*time.Minute).Milliseconds() || len(e.digest.chapters) >= 4 && len(g.Lines) >= 80 {
+	if e.actionable() {
+		return focus
+	}
+	if !isLocalFallbackDigest(p) && (ms >= (30*time.Minute).Milliseconds() || len(p.chapters) >= 5 && len(g.Lines) >= 150) {
 		return focus
 	}
 	if ms < (5*time.Minute).Milliseconds() && len(g.Lines) < 30 {
@@ -105,11 +114,7 @@ func (e gatewayEntry) badge() *wire.Badge {
 		return &wire.Badge{Text: fmt.Sprintf("%d 项决定", n), Tone: wire.TonePositive}
 	}
 	if e.level() == focus {
-		text := "深度"
-		if n := len(p.chapters); n > 0 {
-			text += fmt.Sprintf(" · %d 章", n)
-		}
-		return &wire.Badge{Text: text, Color: wire.ColorBlue}
+		return &wire.Badge{Text: "重点", Color: wire.ColorBlue}
 	}
 	if e.level() != brief && e.group.Scene != "unknown" && validScene(e.group.Scene) {
 		_, color := e.visual()
@@ -125,14 +130,18 @@ func (e gatewayEntry) detail(day string) *wire.Action {
 func (e gatewayEntry) timelineItems(day, key string, z *time.Location) []wire.Component {
 	g, p := e.group, e.digest
 	icon, color := e.visual()
+	when := gatewaySpan(g, z)
 	row := wire.Component{Type: "row", Key: key + "-topic", Title: p.title, Icon: icon, IconColor: color,
-		Value: gatewaySpan(g, z), Subtitle: gatewayMeta(g, p, " · "), Badge: e.badge(), Action: e.detail(day)}
+		Subtitle: when + " · " + gatewayMeta(g, p, " · "), Badge: e.badge(), Action: e.detail(day)}
 	preview, _ := gatewayPreview(p)
 	switch e.level() {
 	case brief:
-		row.Subtitle = duration(g)
-		if preview != "" {
-			row.Subtitle += " · " + gatewayClipPreview(preview, 36)
+		row.Subtitle = when
+		clipped := gatewayClipPreview(preview, 48)
+		if clipped == "" || clipped == recordDisplayV2LongFactHint {
+			row.Subtitle += " · " + gatewayMeta(g, p, " · ")
+		} else {
+			row.Subtitle += " · " + duration(g) + " · " + clipped
 		}
 		return []wire.Component{row}
 	case standard:
@@ -184,6 +193,19 @@ func periodAt(ms int64, z *time.Location) dayPeriod {
 	panic("invalid hour")
 }
 
+// Keep the day summary tile short enough for a narrow stat cell.
+func compactDuration(ms int64) string {
+	if ms < time.Hour.Milliseconds() {
+		return duration(segment{To: ms})
+	}
+	hours := ms / time.Hour.Milliseconds()
+	minutes := ms / time.Minute.Milliseconds() % 60
+	if minutes == 0 {
+		return fmt.Sprintf("%d 小时", hours)
+	}
+	return fmt.Sprintf("%dh %dm", hours, minutes)
+}
+
 func gatewayOverview(entries []gatewayEntry, z *time.Location, title string) wire.Section {
 	var total int64
 	var d, f, deep, chapters, lines int
@@ -216,7 +238,7 @@ func gatewayOverview(entries []gatewayEntry, z *time.Location, title string) wir
 		}
 	}
 	head := wire.Component{Type: wire.ComponentHeader, Key: "day-header", Title: name,
-		Subtitle: fmt.Sprintf("%s · %d 场重点 · %d 项待核对 · %s", span(segment{From: first, To: last}, z), deep, f, utcLabel(date)), Badges: badges}
+		Subtitle: fmt.Sprintf("%s · %s", span(segment{From: first, To: last}, z), utcLabel(date)), Badges: badges}
 	tone := wire.ToneNeutral
 	if f > 0 {
 		tone = wire.ToneCaution
@@ -228,11 +250,11 @@ func gatewayOverview(entries []gatewayEntry, z *time.Location, title string) wir
 		count = wire.Stat{Label: "原文", Value: fmt.Sprintf("%d 条", lines)}
 	}
 	stats := wire.Component{Type: wire.ComponentStatGrid, Key: "day-stats", Stats: []wire.Stat{
-		{Label: "累计时长", Value: duration(segment{To: total})},
-		{Label: "重点场次", Value: fmt.Sprintf("%d 场", deep), Detail: "深度讨论或含决定、后续", Tone: wire.TonePositive},
+		{Label: "累计时长", Value: compactDuration(total)},
+		{Label: "重点场次", Value: fmt.Sprintf("%d 场", deep), Tone: wire.TonePositive},
 		count, {Label: "决定与后续", Value: fmt.Sprintf("%d 项", d+f), Tone: tone},
 	}}
-	sec := wire.Section{Key: "overview-day", Pane: wire.PaneSide, Items: []wire.Component{head, stats}}
+	sec := wire.Section{Key: "overview-day", Title: "当天速览", Pane: wire.PaneSide, Items: []wire.Component{head, stats}}
 	if len(entries) >= 3 && len(minutes) >= 2 {
 		step := 1
 		if len(minutes) > 12 {
@@ -258,7 +280,7 @@ func gatewayOverview(entries []gatewayEntry, z *time.Location, title string) wir
 }
 
 func gatewayReview(entries []gatewayEntry, day string, z *time.Location) wire.Section {
-	sec := wire.Section{Key: "review-day", Pane: wire.PaneSide, Icon: "check", IconColor: "green", Title: "待核对 · 决定与后续", Footer: gatewayFollowupBoundary}
+	sec := wire.Section{Key: "review-day", Pane: wire.PaneMain, Icon: "check", IconColor: "green", Title: "待核对 · 决定与后续", Footer: gatewayFollowupBoundary}
 	for _, e := range entries {
 		if len(e.digest.followups) > 0 {
 			sec.Icon, sec.IconColor = "bell", "amber"
@@ -275,12 +297,50 @@ func gatewayReview(entries []gatewayEntry, day string, z *time.Location) wire.Se
 				}
 				sec.Items = append(sec.Items, wire.Component{Type: "row", Key: fmt.Sprintf("review-%d", len(sec.Items)),
 					Icon: set.icon, IconColor: set.color, Badge: &wire.Badge{Text: set.label, Tone: set.tone},
-					Title: gatewayClipPreview(fact.text, 60), Subtitle: e.digest.title,
-					Value: stamp(e.group.From, z), Action: e.detail(day)})
+					Title: gatewayClipPreview(fact.text, 60), Subtitle: stamp(e.group.From, z) + " · " + e.digest.title,
+					Action: e.detail(day)})
 			}
 		}
 	}
 	return sec
+}
+
+// Prefer a descriptive chapter title over short generic ones when the
+// highlight tile has no decisions or follow-ups to show.
+func highlightChapter(p recordDisplayV2Prepared) string {
+	for _, c := range p.chapters {
+		if len([]rune(strings.TrimSpace(c.title))) > 3 && !strings.Contains(c.title, "广播") && !strings.Contains(c.title, "报站") && !strings.Contains(c.title, "提示") {
+			return c.title
+		}
+	}
+	if len(p.chapters) > 0 {
+		return p.chapters[0].title
+	}
+	return ""
+}
+
+func highlightSubtitle(e gatewayEntry) string {
+	g, p := e.group, e.digest
+	d, f := len(p.decisions), len(p.followups)
+	if d+f > 0 {
+		var sub string
+		switch {
+		case d > 0 && f > 0:
+			sub = fmt.Sprintf("含 %d 项决定与 %d 项待核对后续", d, f)
+		case f > 0:
+			sub = fmt.Sprintf("含 %d 项待核对后续", f)
+		default:
+			sub = fmt.Sprintf("含 %d 项决定", d)
+		}
+		if n := len(p.chapters); n > 0 {
+			sub += fmt.Sprintf(" · %d 章", n)
+		}
+		return sub
+	}
+	if n := len(p.chapters); n > 0 {
+		return fmt.Sprintf("%d 章 · %s", n, short(highlightChapter(p), 16))
+	}
+	return fmt.Sprintf("%d 条原文", len(g.Lines))
 }
 
 func gatewayHighlights(entries []gatewayEntry, day string, z *time.Location) wire.Section {
@@ -295,6 +355,9 @@ func gatewayHighlights(entries []gatewayEntry, day string, z *time.Location) wir
 		if a.actionable() != b.actionable() {
 			return a.actionable()
 		}
+		if la, lb := isLocalFallbackDigest(a.digest), isLocalFallbackDigest(b.digest); la != lb {
+			return !la
+		}
 		if a.level() != b.level() {
 			return a.level() == focus || b.level() == brief
 		}
@@ -304,12 +367,8 @@ func gatewayHighlights(entries []gatewayEntry, day string, z *time.Location) wir
 	for i, e := range ranked[:min(4, len(ranked))] {
 		g, p := e.group, e.digest
 		icon, color := e.visual()
-		sub := fmt.Sprintf("%d 条原文", len(g.Lines))
-		if n := len(p.chapters); n > 0 {
-			sub = fmt.Sprintf("%d 章 · %s", n, short(p.chapters[0].title, 16))
-		}
 		grid.Tiles = append(grid.Tiles, wire.Tile{Key: fmt.Sprintf("highlight-%d", i),
-			Title: short(p.title, 40), Value: stamp(g.From, z) + " · " + duration(g), Subtitle: sub,
+			Title: short(p.title, 40), Value: stamp(g.From, z) + " · " + duration(g), Subtitle: highlightSubtitle(e),
 			Icon: icon, Color: color, Active: e.actionable(), Badge: e.badge(), Action: e.detail(day)})
 	}
 	return wire.Section{Key: "highlights", Pane: wire.PaneMain, Title: "今日高光时刻", Items: []wire.Component{grid}}

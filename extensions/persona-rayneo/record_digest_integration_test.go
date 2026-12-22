@@ -956,8 +956,8 @@ func TestRecordDigestIntegrationFilteredSummaryKeepsSafeFactsAndChapters(t *test
 		t.Run(platform, func(t *testing.T) {
 			v := journalCall(t, s, platform, "", "", nil)
 			rows := detailRows(v)
-			if len(rows) != 1 || !strings.HasSuffix(rows[0].Title, d.Title) || rows[0].Badge != nil ||
-				rows[0].Subtitle != "12 秒 · 要点：投影调整已核对；幕布调整已核对。" || strings.Contains(rows[0].Subtitle, "仅原文") {
+			if len(rows) != 1 || !strings.HasSuffix(rows[0].Title, d.Title) || rows[0].Badge != nil || rows[0].Value != "" ||
+				rows[0].Subtitle != "10:00:00 – 10:00:12 · 12 秒 · 要点：投影调整已核对；幕布调整已核对。" || strings.Contains(rows[0].Subtitle, "仅原文") {
 				t.Fatalf("unexpected list row: %+v", rows)
 			}
 			detail := journalCall(t, s, platform, rows[0].Action.Push.State, "", nil)
@@ -1019,7 +1019,8 @@ func TestRecordDigestIntegrationDayListReadsStoredTitles(t *testing.T) {
 					for i, id := range ids {
 						want := digests[id].Title
 						row := rdButtonByKey(v, timeKey(id, i)+"-topic")
-						if row == nil || row.Title != want || row.Value != fmt.Sprintf("%02d:00:00 – %02d:00:02", 10+i, 10+i) || row.Action.Push.Title != "智记详情" || platform != "android" && row.Icon == "" {
+						when := fmt.Sprintf("%02d:00:00 – %02d:00:02", 10+i, 10+i)
+						if row == nil || row.Title != want || row.Value != "" || row.Subtitle != when+" · 2 秒 · 已整理回归测试结果。" || row.Action.Push.Title != "智记详情" || platform != "android" && row.Icon == "" {
 							t.Fatalf("missing original session row titled %q", want)
 						}
 					}
@@ -1030,9 +1031,9 @@ func TestRecordDigestIntegrationDayListReadsStoredTitles(t *testing.T) {
 						strings.Contains(allText(v), "官方转写 ·") || strings.Contains(allText(v), "内容分页") || v.Sections[len(v.Sections)-2].Footer != gatewayTimelineBoundary {
 						t.Fatal("expected a single native day list with a trailing boundary")
 					}
-					for _, row := range detailRows(v) {
-						want := "2 秒 · 已整理回归测试结果。"
-						if row.Badge != nil || row.Subtitle != want {
+					for i, row := range detailRows(v) {
+						want := fmt.Sprintf("%02d:00:00 – %02d:00:02 · 2 秒 · 已整理回归测试结果。", 10+i, 10+i)
+						if row.Badge != nil || row.Value != "" || row.Subtitle != want {
 							t.Fatalf("unexpected row: %+v", row)
 						}
 					}
@@ -1163,8 +1164,8 @@ func rdCheckChapters(t *testing.T, s *importer, platform string, detail *wire.Vi
 		sec := detail.Sections[len(detail.Sections)-1-len(cs)+i]
 		row := sec.Items[0]
 		span := fmt.Sprintf("10:00:%02d – 10:00:%02d", 4*i, 4*i+4)
-		if row.Key != "c"+c.StartID+"-topic" || row.Title != c.Title || row.Value != span || row.Avatar == nil || row.Avatar.Text != fmt.Sprintf("%02d", i+1) || row.Icon != "" || row.Action.ID != "chapter_raw" ||
-			row.Action.Push == nil || row.Action.Push.Title != c.Title || row.Subtitle != "4 秒 · 4 条原文" {
+		if row.Key != "c"+c.StartID+"-topic" || row.Title != c.Title || row.Value != "" || row.Avatar == nil || row.Avatar.Text != fmt.Sprintf("%02d", i+1) || row.Icon != "" || row.Action.ID != "chapter_raw" ||
+			row.Action.Push == nil || row.Action.Push.Title != c.Title || row.Subtitle != span+" · 4 秒 · 4 条原文" {
 			t.Fatalf("wrong chapter row %d: %+v", i, row)
 		}
 		want := c.Summary
@@ -1405,7 +1406,7 @@ func TestRecordDigestTimelineAcrossMidnight(t *testing.T) {
 		}
 		detail := journalCall(t, s, platform, cards[0].Action.Push.State, "", nil)
 		chapters := journalCall(t, s, platform, jump(t, detail, "chapter_raw"), "", nil)
-		if !rdContainsAll(cards[0].Value, yesterday.Format("2006年1月2日"), today.Format("2006年1月2日"), "23:59", "00:00") ||
+		if cards[0].Value != "" || !rdContainsAll(cards[0].Subtitle, yesterday.Format("2006年1月2日"), today.Format("2006年1月2日"), "23:59", "00:00") ||
 			chapters.Title != "验收讨论" || !rdContainsAll(allText(chapters), today.Format("2006年1月2日"), "23:59", "00:00", "2 条原文") || len(parseInline(chapters)) != 2 {
 			t.Fatal("cross-midnight chapter lost its range")
 		}
