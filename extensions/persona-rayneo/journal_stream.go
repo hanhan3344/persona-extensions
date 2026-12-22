@@ -94,7 +94,7 @@ func (s *importer) dayStream(v *wire.View, groups []segment, z *time.Location, s
 				row.Subtitle += fmt.Sprintf("  ·  %d 章", len(p.chapters))
 			}
 			row.Subtitle += fmt.Sprintf("  ·  %d 条原文", len(g.Lines))
-			if p.summary == nil {
+			if p.title == "" {
 				row.Title = short(g.headline(), 32)
 				row.Subtitle += "  ·  仅原文"
 			}

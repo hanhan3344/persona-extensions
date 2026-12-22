@@ -2095,7 +2095,9 @@ func (s *importer) gatewayDigestView(g segment) recordDisplayV2Prepared {
 		Key: g.Key, GeneratedAt: in.Lines[len(in.Lines)-1].End, Digest: in.Digest, Lines: in.Lines,
 		Chapters: recordDigestV2DisplayChapters(in.Digest.Chapters, in.Lines),
 	}, recordDisplayV2Options{summaryEvidenceMost: 2, evidencePerFact: 2})
-	if !ok || p.summary == nil {
+	// A filtered summary hides only itself: when "ok" is true the fully safe
+	// facts, headings and chapters are still present and p.title is non-empty.
+	if !ok {
 		return recordDisplayV2Prepared{}
 	}
 	return p
