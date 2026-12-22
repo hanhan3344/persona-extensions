@@ -94,7 +94,7 @@ func (s *importer) episodeHeader(v *wire.View, g segment, z *time.Location, st r
 			header.Facts = append(header.Facts, wire.Fact{Icon: "doc", Label: "来源", Value: gatewayClipPreview(p.source.text, 2000)})
 		}
 		v.Layout = wire.LayoutSplit
-		head = wire.Section{Key: "episode", Pane: wire.PaneSide, Items: []wire.Component{header}, Footer: gatewaySummaryBoundary}
+		head = wire.Section{Key: "episode", Title: "本场概览", Pane: wire.PaneSide, Items: []wire.Component{header}, Footer: gatewaySummaryBoundary}
 	} else if g.Source != "" {
 		head.Items = append(head.Items, wire.Component{Type: "text", Style: "secondary", Key: "episode-source", Text: g.Source + " 完整原文入口见“逐句原文”。"})
 	}

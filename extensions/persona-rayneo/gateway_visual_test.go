@@ -335,10 +335,30 @@ func TestGatewayVisualPolishRowsAndLayout(t *testing.T) {
 }
 
 func TestGatewayVisualFocusAndHighlightsRanking(t *testing.T) {
-	fallback := "记录围绕主题展开，已按话题和时间整理，章节内保留对应原文。"
+	fallback := recordDigestFallbackSummaryAroundPrefix + "主题" + recordDigestFallbackSummaryAroundSuffix
+	singleFallback := recordDigestFallbackSummarySinglePrefix + "主题" + recordDigestFallbackSummarySingleSuffix
+	neutralFallback := recordDigestFallbackNeutralSummary
 	local := recordDisplayV2Prepared{title: "本地整理", summary: &recordDisplayV2Fact{text: fallback}}
 	if !isLocalFallbackDigest(local) || isLocalFallbackDigest(recordDisplayV2Prepared{summary: &recordDisplayV2Fact{text: "直接摘要。"}}) || isLocalFallbackDigest(recordDisplayV2Prepared{}) {
 		t.Fatal("local fallback detection")
+	}
+	for _, text := range []string{fallback, singleFallback, neutralFallback} {
+		if !isLocalFallbackDigest(recordDisplayV2Prepared{summary: &recordDisplayV2Fact{text: text}}) {
+			t.Fatalf("local fallback variant missed: %q", text)
+		}
+	}
+	for _, text := range []string{
+		"直接摘要。",
+		"模型围绕主题展开，已按话题和时间整理，章节内保留对应原文。",
+		"记录围绕主题展开，已按话题和时间整理。",
+		"记录围绕展开，已按话题和时间整理，章节内保留对应原文。",
+		"记录主要围绕展开，章节内保留对应原文。",
+		"记录已按时间整理。",
+		"记录主要围绕主题展开，已按话题和时间整理，章节内保留对应原文。",
+	} {
+		if isLocalFallbackDigest(recordDisplayV2Prepared{summary: &recordDisplayV2Fact{text: text}}) {
+			t.Fatalf("model summary misclassified as local fallback: %q", text)
+		}
 	}
 	normal := func(title, summary string, chapters ...int) recordDisplayV2Prepared {
 		p := recordDisplayV2Prepared{title: title, summary: &recordDisplayV2Fact{text: summary}}
@@ -368,8 +388,16 @@ func TestGatewayVisualFocusAndHighlightsRanking(t *testing.T) {
 		{"4 chapters 150 lines", mk(10, 150, normal("d", "直接摘要。", 4)), standard},
 		{"5 chapters 149 lines", mk(10, 149, normal("e", "直接摘要。", 5)), standard},
 		{"local fallback long", mk(60, 200, normal("f", fallback, 6)), standard},
+		{"local fallback single long", mk(60, 200, normal("f2", singleFallback, 6)), standard},
+		{"local fallback neutral long", mk(60, 200, normal("f3", neutralFallback, 6)), standard},
+		{"local fallback single 5 chapters 150 lines", mk(10, 150, normal("f4", singleFallback, 5)), standard},
+		{"local fallback neutral 5 chapters 150 lines", mk(10, 150, normal("f5", neutralFallback, 5)), standard},
 		{"local fallback brief", mk(2, 2, normal("g", fallback)), brief},
+		{"local fallback single brief", mk(2, 2, normal("g2", singleFallback)), brief},
+		{"local fallback neutral brief", mk(2, 2, normal("g3", neutralFallback)), brief},
 		{"local fallback action", mk(1, 2, withAction(normal("h", fallback))), focus},
+		{"local fallback single action", mk(1, 2, withAction(normal("h2", singleFallback))), focus},
+		{"local fallback neutral action", mk(1, 2, withAction(normal("h3", neutralFallback))), focus},
 		{"4 min 29 lines", mk(4, 29, normal("i", "直接摘要。")), brief},
 		{"4 min 30 lines", mk(4, 30, normal("j", "直接摘要。")), standard},
 		{"5 min 10 lines", mk(5, 10, normal("k", "直接摘要。")), standard},
@@ -387,11 +415,13 @@ func TestGatewayVisualFocusAndHighlightsRanking(t *testing.T) {
 		return gatewayEntry{g, p}
 	}
 	bigLocal := listed("big-local", 9, 90, 200, 6, normal("最长的本地整理", fallback))
+	bigLocalSingle := listed("big-local-single", 9, 120, 260, 6, normal("单章本地整理", singleFallback))
+	bigLocalNeutral := listed("big-local-neutral", 9, 150, 300, 6, normal("中性本地整理", neutralFallback))
 	smallNormal := listed("small-normal", 10, 4, 20, 0, normal("短而真实", "直接摘要。"))
 	normalFocus := listed("normal-focus", 11, 30, 10, 0, normal("模型重点", "直接摘要。"))
 	action := listed("action", 12, 2, 5, 0, withAction(normal("含决定", "直接摘要。")))
 	actionLocal := listed("action-local", 13, 2, 5, 0, withAction(normal("含决定的本地整理", fallback)))
-	section := gatewayHighlights([]gatewayEntry{bigLocal, smallNormal, normalFocus, action, actionLocal}, "2026-01-02", time.UTC)
+	section := gatewayHighlights([]gatewayEntry{bigLocal, bigLocalSingle, bigLocalNeutral, smallNormal, normalFocus, action, actionLocal}, "2026-01-02", time.UTC)
 	tiles := section.Items[0].Tiles
 	if len(tiles) != 4 {
 		t.Fatal("tiles", len(tiles))
@@ -407,6 +437,71 @@ func TestGatewayVisualFocusAndHighlightsRanking(t *testing.T) {
 	}
 	if tiles[3].Subtitle != "20 条原文" || tiles[3].Active {
 		t.Fatal("non-actionable tile", tiles[3])
+	}
+}
+
+func TestGatewayVisualLocalFallbackRealBuilder(t *testing.T) {
+	base := time.Date(2026, 1, 2, 9, 0, 0, 0, time.UTC)
+	mkLine := func(i int, text string, at time.Time) digestLine {
+		return digestLine{ID: hashID(fmt.Sprintf("real-fallback-%d-%s", i, text)), Text: text, At: at.UnixMilli(), End: at.Add(time.Second).UnixMilli()}
+	}
+	singleLines := []digestLine{mkLine(0, "核对投影幕布尺寸。", base)}
+	single, ok := recordDigestHistoricalFallbackWithSecrets(singleLines, nil)
+	if !ok || !strings.HasPrefix(single.Summary.Text, recordDigestFallbackSummarySinglePrefix) ||
+		!strings.HasSuffix(single.Summary.Text, recordDigestFallbackSummarySingleSuffix) {
+		t.Fatalf("single-label local fallback: %+v", single)
+	}
+	var multiLines []digestLine
+	for i := range 26 {
+		text, at := "核对投影幕布尺寸。", base.Add(time.Duration(i)*time.Second)
+		if i >= 13 {
+			text, at = "检查音响线路接口。", base.Add(2*time.Minute+time.Duration(i)*time.Second)
+		}
+		multiLines = append(multiLines, mkLine(i, text, at))
+	}
+	multi, ok := recordDigestHistoricalFallbackWithSecrets(multiLines, nil)
+	if !ok || len(multi.Chapters) != 2 || !strings.HasPrefix(multi.Summary.Text, recordDigestFallbackSummaryAroundPrefix) ||
+		!strings.HasSuffix(multi.Summary.Text, recordDigestFallbackSummaryAroundSuffix) {
+		t.Fatalf("multi-label local fallback: %+v", multi)
+	}
+	neutral, ok := recordDigestHistoricalFallbackWithSecrets(singleLines, []string{recordDigestFallbackSummarySinglePrefix})
+	if !ok || neutral.Title != recordDigestFallbackNeutralTitle || neutral.Summary.Text != recordDigestFallbackNeutralSummary {
+		t.Fatalf("neutral local fallback: %+v", neutral)
+	}
+	model := recordDisplayV2Prepared{title: "模型摘要", summary: &recordDisplayV2Fact{text: "直接摘要。"}}
+	if isLocalFallbackDigest(model) {
+		t.Fatal("model digest misclassified as local fallback")
+	}
+	entries := []gatewayEntry{{segment{Key: hashID("real-fallback-model"), From: base.UnixMilli(), To: base.Add(2 * time.Minute).UnixMilli(), Scene: "unknown", Lines: make([]line, 5)}, model}}
+	var fallbackTitles []string
+	for i, d := range []recordDigest{single, multi, neutral} {
+		p := recordDisplayV2Prepared{title: d.Title, summary: &recordDisplayV2Fact{text: d.Summary.Text}}
+		if !isLocalFallbackDigest(p) {
+			t.Fatalf("real builder fallback %d not recognized: %q", i, d.Summary.Text)
+		}
+		for range 6 {
+			p.chapters = append(p.chapters, recordDisplayV2ChapterOut{title: "章节"})
+		}
+		e := gatewayEntry{segment{Key: hashID(fmt.Sprint("real-fallback-entry-", i)), From: base.UnixMilli(), To: base.Add(90 * time.Minute).UnixMilli(), Scene: "unknown", Lines: make([]line, 200)}, p}
+		if e.level() != standard {
+			t.Fatalf("real builder fallback %d promoted to %v", i, e.level())
+		}
+		action := p
+		action.decisions = []recordDisplayV2Fact{{text: "确定安排。"}}
+		if (gatewayEntry{e.group, action}).level() != focus {
+			t.Fatalf("real builder fallback %d with decision lost focus", i)
+		}
+		fallbackTitles = append(fallbackTitles, d.Title)
+		entries = append(entries, e)
+	}
+	tiles := gatewayHighlights(entries, "2026-01-02", time.UTC).Items[0].Tiles
+	if len(tiles) != 4 || tiles[0].Title != "模型摘要" {
+		t.Fatalf("real local fallbacks outranked model digest: %+v", tiles)
+	}
+	for i, want := range fallbackTitles {
+		if tiles[i+1].Title != want {
+			t.Fatalf("fallback tile %d title = %q, want %q", i+1, tiles[i+1].Title, want)
+		}
 	}
 }
 
@@ -437,6 +532,9 @@ func TestGatewayVisualDetailPolish(t *testing.T) {
 			fitJournal(v, platform)
 			checkVisualView(t, v)
 			checkVisualLayout(t, v, platform)
+			if v.Sections[0].Key != "episode" || v.Sections[0].Title != "本场概览" {
+				t.Fatal("gateway episode section title", v.Sections[0].Key, v.Sections[0].Title)
+			}
 			head := v.Sections[0].Items[0]
 			if head.Type != wire.ComponentHeader || head.Facts[1].Value != "2 章" || len(head.Badges) != 3 ||
 				head.Badges[0].Text != "1 项决定" || head.Badges[1].Text != "1 项后续待核对" || !strings.Contains(head.Badges[2].Text, "会议") {
@@ -466,5 +564,11 @@ func TestGatewayVisualDetailPolish(t *testing.T) {
 				}
 			}
 		})
+	}
+	plain := &importer{}
+	v := &wire.View{}
+	plain.episodeHeader(v, g, z, readerState{Key: g.Key, Day: day.Format(time.DateOnly)}, "", p)
+	if v.Sections[0].Key != "episode" || v.Sections[0].Title != g.label() || v.Title != "会话详情" {
+		t.Fatal("non-gateway episode header changed", v.Sections[0].Title, v.Title)
 	}
 }

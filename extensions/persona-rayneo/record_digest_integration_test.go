@@ -739,7 +739,7 @@ func TestRecordDigestIntegrationRawOnlyAndMedia(t *testing.T) {
 				jump(t, page, "raw") != raw.State {
 				t.Fatal("missing raw-only summary or shortcut")
 			}
-			if i == 0 && page.Sections[0].Title != "" {
+			if i == 0 && page.Sections[0].Title != "本场概览" {
 				t.Fatal("unexpected unknown scene")
 			}
 			if i == 1 && !rdContainsAll(allText(page)+page.Sections[0].Items[0].Badges[0].Text, "疑似直播", "有面向直播间观众的用语", "媒体内容仅供回顾，不视为你的观点或承诺。") {
@@ -965,7 +965,7 @@ func TestRecordDigestIntegrationFilteredSummaryKeepsSafeFactsAndChapters(t *test
 			text := allText(detail)
 			if strings.Contains(text+allText(v), "保密") || strings.Contains(text, blockedSummary) ||
 
-				len(detail.Sections) != 3+len(d.Chapters) || detail.Sections[0].Title != "" ||
+				len(detail.Sections) != 3+len(d.Chapters) || detail.Sections[0].Title != "本场概览" ||
 				detail.Sections[0].Items[0].Title != d.Title || detail.Sections[0].Items[0].Facts[1].Value != "3 章" ||
 				detail.Sections[1].Key != "topics" || detail.Sections[1].Title != "话题要点" || detail.Sections[0].Footer != boundary {
 				t.Fatal("filtered summary leaked or safe topic view incomplete")
@@ -1256,7 +1256,7 @@ func TestRecordDigestIntegrationStoredSemanticChapters(t *testing.T) {
 					t.Fatalf("missing digest preview or action hint: %+v", items)
 				}
 				text := allText(detail)
-				if detail.Sections[0].Title != "" || detail.Sections[0].Items[0].Title != d.Title || detail.Sections[0].Items[0].Facts[1].Value != fmt.Sprintf("%d 章", count) ||
+				if detail.Sections[0].Title != "本场概览" || detail.Sections[0].Items[0].Title != d.Title || detail.Sections[0].Items[0].Facts[1].Value != fmt.Sprintf("%d 章", count) ||
 					strings.Count(text, d.Summary.Text) != 1 || !strings.Contains(text, d.Chapters[0].Title) || strings.Contains(text, "页") ||
 					strings.Contains(text, "话题要点") || strings.Contains(text, "多余的重复要点") || strings.Contains(text, "保密") || strings.Contains(text, "音响已核对") {
 					t.Fatal("duplicate, missing or blocked content in summary")

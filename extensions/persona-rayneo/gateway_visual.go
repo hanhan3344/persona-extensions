@@ -33,10 +33,30 @@ const (
 
 func (e gatewayEntry) actionable() bool { return len(e.digest.decisions)+len(e.digest.followups) > 0 }
 
-// A digest built without a model carries this fixed local summary. Keep its
-// weight below model-written digests when ranking the day's highlights.
+// A digest built without a model carries one of three fixed local summaries
+// composed by recordDigestHistoricalFallbackWithSecrets: multi-label,
+// single-label, or the safety-rewritten neutral text. Match the complete
+// templates so model-written summaries are not misclassified, and keep local
+// fallbacks below model-written digests when ranking the day's highlights.
 func isLocalFallbackDigest(p recordDisplayV2Prepared) bool {
-	return p.summary != nil && strings.HasSuffix(p.summary.text, "已按话题和时间整理，章节内保留对应原文。")
+	if p.summary == nil {
+		return false
+	}
+	text := p.summary.text
+	if text == recordDigestFallbackNeutralSummary {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(text, recordDigestFallbackSummaryAroundPrefix); ok {
+		if middle, ok := strings.CutSuffix(rest, recordDigestFallbackSummaryAroundSuffix); ok && middle != "" {
+			return true
+		}
+	}
+	if rest, ok := strings.CutPrefix(text, recordDigestFallbackSummarySinglePrefix); ok {
+		if middle, ok := strings.CutSuffix(rest, recordDigestFallbackSummarySingleSuffix); ok && middle != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (e gatewayEntry) level() gatewayLevel {
