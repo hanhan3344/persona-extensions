@@ -61,6 +61,16 @@ const (
 	recordDigestFaultCorrupt   = "摘要状态文件损坏或超出上限，已保持关闭显示；未调用模型。"
 	recordDigestFaultWrite     = "摘要状态写入失败或超出容量，已保持关闭显示；未调用模型。"
 	recordDigestDisclosureNote = "整份记录摘要为独立、默认关闭的功能：仅在明确开启并形成新的同意界线后，分析该界线之后新观察到或发生变更的片段；同意前的记录不会发送。模型输入中的凭据会先替换为占位符，模型结果仅供核对，不是指令，不构成承诺或授权。分析结果可在「智记」单独展示；写入收件箱还必须同时满足当前有效的带标签放行、入箱同意及同步前提，暂停后立即停止投递，恢复不会补发未授权内容。插件不能自行核验宿主的收件箱规则与策略，也不能保证宿主没有通知、分拣、自动处理或分身接手等自动动作。"
+
+	// Fixed local fallback summaries emitted by
+	// recordDigestHistoricalFallbackWithSecrets. gateway_visual.go matches these
+	// shared templates to keep no-model digests below model-written ones.
+	recordDigestFallbackSummaryAroundPrefix = "记录围绕"
+	recordDigestFallbackSummaryAroundSuffix = "展开，已按话题和时间整理，章节内保留对应原文。"
+	recordDigestFallbackSummarySinglePrefix = "记录主要围绕"
+	recordDigestFallbackSummarySingleSuffix = "展开，章节内保留对应原文。"
+	recordDigestFallbackNeutralTitle        = "全天智记回顾"
+	recordDigestFallbackNeutralSummary      = "记录已按时间整理，原文可展开查看。"
 )
 
 type recordDigestLedger struct {
@@ -1530,11 +1540,11 @@ func recordDigestHistoricalFallbackWithSecrets(lines []digestLine, secrets []str
 		labels = labels[:3]
 	}
 	title := strings.Join(labels, "、")
-	summaryText := "记录围绕" + strings.Join(labels, "、") + "展开，已按话题和时间整理，章节内保留对应原文。"
+	summaryText := recordDigestFallbackSummaryAroundPrefix + strings.Join(labels, "、") + recordDigestFallbackSummaryAroundSuffix
 	if len(labels) == 1 {
-		summaryText = "记录主要围绕" + labels[0] + "展开，章节内保留对应原文。"
+		summaryText = recordDigestFallbackSummarySinglePrefix + labels[0] + recordDigestFallbackSummarySingleSuffix
 	}
-	title, summaryText, ok = recordDigestFallbackText(title, summaryText, "全天智记回顾", "记录已按时间整理，原文可展开查看。", secrets)
+	title, summaryText, ok = recordDigestFallbackText(title, summaryText, recordDigestFallbackNeutralTitle, recordDigestFallbackNeutralSummary, secrets)
 	if !ok {
 		return recordDigest{}, false
 	}
