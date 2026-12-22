@@ -289,8 +289,11 @@ func (a *app) homeSceneSection(r *ext.UIRequest, hm *home, reg *Registry) (wire.
 	return wire.Section{Items: items}, true
 }
 
-// image answers ui.image for a scene poster ref, rendering from the LRU cache or on demand after a restart.
+// image answers ui.image: a camera's current picture, or a scene poster ref, rendering from the LRU cache or on demand after a restart.
 func (a *app) image(ctx context.Context, r *ext.ImageRequest) (*wire.UIImage, error) {
+	if ref, ok := strings.CutPrefix(r.Ref, cameraRefPrefix); ok {
+		return a.cameraImage(ctx, ref)
+	}
 	if r.Ref != "home3d" && !strings.HasPrefix(r.Ref, posterRefPrefix) {
 		return nil, &ext.Error{Code: "not_found", Message: "unknown image ref"}
 	}
@@ -607,7 +610,7 @@ func buildWallsAndOpenings(fp *fixedPlan) []wire.SceneShape {
 	for _, d := range doors {
 		if d.kind == "sliding_glass" {
 			// Glass panels in a slim frame: one closed, one slid behind it when open.
-			offN := d.thickness*0.4 + 0.02
+			offN := d.thickness * 0.3 // inside the frame's faces
 			offU := d.width * 0.25
 			if !d.open {
 				offU = 0
@@ -963,7 +966,7 @@ func objectShapes(ob scanObject) (detailed []wire.SceneShape, plain wire.SceneSh
 		seatTop := b0 + h*0.53
 		parts = append(parts,
 			box(0, 0, max(0.06, w-0.08), max(0.06, d-0.08), 0.01, b0, b0+h*0.13, shade(col, -28), wire.SceneMaterialMatte),
-			box(0, 0, w, d, 0.03, b0+h*0.13, baseTop, col, wire.SceneMaterialMatte),
+			box(0, 0, max(0.06, w-4*proud), max(0.06, d-4*proud), 0.03, b0+h*0.13, baseTop, col, wire.SceneMaterialMatte), // inside the arms' faces
 			box(-w/2+armW/2, 0, armW, d, 0.05, b0+h*0.13, b0+h*0.74, shade(col, -8), wire.SceneMaterialMatte),
 			box(w/2-armW/2, 0, armW, d, 0.05, b0+h*0.13, b0+h*0.74, shade(col, -8), wire.SceneMaterialMatte),
 		)
