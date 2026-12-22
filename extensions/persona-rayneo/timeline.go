@@ -22,7 +22,7 @@ type readerState struct {
 	Start          int    `json:",omitempty"`
 	ListPage       int    `json:",omitempty"`
 	DigestPage     int    `json:",omitempty"`
-	TimelinePage   int    `json:",omitempty"` // zero-based, independent of day-stream expansion
+	TimelinePage   int    `json:",omitempty"` // accepted for pre-0.7.42 day views
 }
 
 func (st readerState) valid() bool {
@@ -211,11 +211,8 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		if !s.cfg.Gateway || !s.digest.enabled.Load() || st.Key != "" || st.Mode != "" || len(r.Values) != 0 {
 			return nil, invalidPage()
 		}
-		if a == recordDigestTimelineNextID {
-			st.TimelinePage = min(st.TimelinePage+1, 100000)
-		} else {
-			st.TimelinePage = max(st.TimelinePage-1, 0)
-		}
+		// Cached timeline controls now reopen the unified stream.
+		st.TimelinePage = 0
 	case recordDigestJournalNextID, recordDigestJournalPrevID:
 		if !s.cfg.Gateway || !s.digest.enabled.Load() || st.Key == "" || st.Mode != "" || len(r.Values) != 0 {
 			return nil, invalidPage()
@@ -325,28 +322,10 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		v.Filter = calendar(d, today)
 		v.Tabs = weekTabs(d, today)
 		dayTitle += "  ·  " + utcLabel(d)
-		if s.cfg.Gateway && s.digest.enabled.Load() {
-			for i := range groups {
-				if in, ok := s.recordDigestDisplayInputFor(groups[i].Key); ok && in.Digest.Title != "" {
-					groups[i].Recap = &digestNote{Title: in.Digest.Title, Summary: in.Digest.Summary.Text, Coverage: "本地模型推导"}
-				}
-			}
-		}
-		day := d.Format(time.DateOnly)
-		timeline, info := s.recordDigestTimelineSections(z, day, groups, st.TimelinePage+1)
-		st.TimelinePage = max(0, info.Page-1)
-		budget := journalNodes
-		for _, sec := range timeline {
-			budget -= 1 + len(sec.Items)
-		}
-		dayStream(v, groups, z, &st, dayTitle, day, budget)
+		st.TimelinePage = 0
+		s.dayStream(v, groups, z, &st, dayTitle, d.Format(time.DateOnly))
 		if r.Platform == "android" {
 			v.Sections[0].Title = "时间线  ·  " + utcLabel(d)
-		}
-		if s.cfg.Gateway {
-			v.Title = "智记 · 官方转写"
-			v.Sections[0].Title = "官方转写 · " + dayTitle
-			v.Sections = append(v.Sections, timeline...)
 		}
 		manage := part("", wire.Component{Key: "t-manage", Type: "row", Title: "时间线管理", Icon: "settings", Action: nav("manage", "时间线管理", readerState{Mode: "manage", Binding: hashID(base)})})
 		manage.Key = "manage"
@@ -357,11 +336,6 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 			return nil, invalidPage()
 		}
 		g := groups[i]
-		if s.cfg.Gateway && s.digest.enabled.Load() {
-			if in, ok := s.recordDigestDisplayInputFor(g.Key); ok && in.Digest.Title != "" {
-				g.Recap = &digestNote{Title: in.Digest.Title, Summary: in.Digest.Summary.Text, Coverage: "本地模型推导"}
-			}
-		}
 		if s.cfg.Gateway && (a == "edit_scene" || strings.HasPrefix(a, "mark_") || a == "recap") {
 			return nil, invalidPage()
 		}
@@ -411,46 +385,53 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		if st.Mode == "raw" {
 			transcript(v, g, z, &st)
 		} else if st.Mode == "" || st.Mode == "chapters" {
-			g.topics = g.chapters()
-			episodeHeader(v, g, z, st, warning)
-			if st.Mode == "chapters" {
+			var p recordDisplayV2Prepared
+			if s.cfg.Gateway {
+				p = s.gatewayDigestView(g)
+			} else {
+				g.topics = g.chapters()
+			}
+			s.episodeHeader(v, g, z, st, warning, p)
+			if st.Mode == "chapters" && len(p.chapters) > 0 {
+				if err := gatewayChapterStream(v, g, p.chapters, z, &st); err != nil {
+					return nil, err
+				}
+			} else if st.Mode == "chapters" {
 				if err := chapterStream(v, g, z, &st); err != nil {
 					return nil, err
 				}
+			} else if s.cfg.Gateway {
+				gatewaySummaryStream(v, g, p, z, &st)
 			} else {
 				summaryStream(v, g, &st)
-				if s.cfg.Gateway {
-					v.Sections = append(v.Sections, s.recordDigestJournalSections(r, &st, g, groups)...)
-				} else {
-					var options []wire.Component
-					if canModel {
-						b := tap("recap", "重新总结整段")
-						b.Action.Confirm = "将这段转写交给已配置的信息处理模型重新总结、划分话题并整理章节标题？长会话会按时间抽取片段。可能产生模型费用，不会创建待办。"
-						options = append(options, b)
-					}
-					if !st.Editing {
-						options = append(options, wire.Component{Type: "row", Icon: "tag", Title: "校正场景", Subtitle: g.label(), Action: &wire.Action{ID: "edit_scene"}})
-					} else {
-						options = append(options, tap("edit_scene", "收起场景选项"))
-						if g.Override != "" {
-							options = append(options, tap("mark_auto", "恢复自动判断"))
-						}
-						for _, k := range []string{"live", "video", "media", "chat", "meeting", "solo", "unknown"} {
-							if k != g.Override {
-								options = append(options, tap("mark_"+k, "标为"+sceneNames[k]))
-							}
-						}
-					}
-					for j := range options {
-						options[j].Key = "option-" + options[j].Action.ID
-					}
-					sec := part("", options...)
-					sec.Key = "options"
-					if st.Editing {
-						sec.Footer = "标注只影响时间线和后续场景判断，不会改写原文或撤回已有事项。"
-					}
-					v.Sections = append(v.Sections, sec)
+				var options []wire.Component
+				if canModel {
+					b := tap("recap", "重新总结整段")
+					b.Action.Confirm = "将这段转写交给已配置的信息处理模型重新总结、划分话题并整理章节标题？长会话会按时间抽取片段。可能产生模型费用，不会创建待办。"
+					options = append(options, b)
 				}
+				if !st.Editing {
+					options = append(options, wire.Component{Type: "row", Icon: "tag", Title: "校正场景", Subtitle: g.label(), Action: &wire.Action{ID: "edit_scene"}})
+				} else {
+					options = append(options, tap("edit_scene", "收起场景选项"))
+					if g.Override != "" {
+						options = append(options, tap("mark_auto", "恢复自动判断"))
+					}
+					for _, k := range []string{"live", "video", "media", "chat", "meeting", "solo", "unknown"} {
+						if k != g.Override {
+							options = append(options, tap("mark_"+k, "标为"+sceneNames[k]))
+						}
+					}
+				}
+				for j := range options {
+					options[j].Key = "option-" + options[j].Action.ID
+				}
+				sec := part("", options...)
+				sec.Key = "options"
+				if st.Editing {
+					sec.Footer = "标注只影响时间线和后续场景判断，不会改写原文或撤回已有事项。"
+				}
+				v.Sections = append(v.Sections, sec)
 			}
 		} else {
 			return nil, invalidPage()

@@ -1316,26 +1316,23 @@ func (s *importer) recordDigestDisplayInputFor(recordKey string) (recordDigestDi
 	if rt.store == nil || !rt.ledgerLoaded || rt.fault || !rt.store.Active() {
 		return recordDigestDisplayInput{}, false
 	}
-	results := rt.store.EligibleResults()
-	for _, res := range results {
-		if res.RecordKey != recordKey {
-			continue
-		}
-		in, ok := s.recordDigestInspectRecordLocked(recordKey)
-		if !ok {
-			return recordDigestDisplayInput{}, false
-		}
-		ver, err := recordStateContentVersion(recordKey, in.Eligible)
-		if err != nil || ver != res.Version {
-			return recordDigestDisplayInput{}, false
-		}
-		digest, ok := recordDigestSanitizeDigest(res.Digest, in)
-		if !ok {
-			return recordDigestDisplayInput{}, false
-		}
-		return recordDigestDisplayInput{RecordKey: recordKey, Digest: digest, Lines: in.Safe}, true
+	res, ok := rt.store.eligibleResult(recordKey)
+	if !ok {
+		return recordDigestDisplayInput{}, false
 	}
-	return recordDigestDisplayInput{}, false
+	in, ok := s.recordDigestInspectRecordLocked(recordKey)
+	if !ok {
+		return recordDigestDisplayInput{}, false
+	}
+	ver, err := recordStateContentVersion(recordKey, in.Eligible)
+	if err != nil || ver != res.Version {
+		return recordDigestDisplayInput{}, false
+	}
+	digest, ok := recordDigestSanitizeDigest(res.Digest, in)
+	if !ok {
+		return recordDigestDisplayInput{}, false
+	}
+	return recordDigestDisplayInput{RecordKey: recordKey, Digest: digest, Lines: in.Safe}, true
 }
 
 // recordDigestSafeDisplayLines computes the forbidden evidence IDs over the
@@ -2064,73 +2061,44 @@ func (s *importer) recordDigestAppendInbox(out wire.ConnectorCollectResult, now 
 	return out
 }
 
-func (s *importer) recordDigestJournalSections(req *ext.UIRequest, st *readerState, g segment, groups []segment) []wire.Section {
-	if !s.digest.enabled.Load() || !s.cfg.Gateway || st == nil || len(g.Lines) == 0 {
-		return nil
+// gatewayDigestView prepares only the current session. The ledger supplies
+// consent-eligible, sanitized lines in compareLine order. Never render stored
+// model fields directly, even for a title or a chapter count.
+func (s *importer) gatewayDigestView(g segment) recordDisplayV2Prepared {
+	if !s.cfg.Gateway || !s.digest.enabled.Load() || !hexKey.MatchString(g.Key) || len(g.Lines) == 0 {
+		return recordDisplayV2Prepared{}
 	}
-	recordKey := g.Lines[0].Session
-	if !hexKey.MatchString(recordKey) {
-		return nil
+	in, ok := s.recordDigestDisplayInputFor(g.Key)
+	if !ok || len(in.Lines) == 0 {
+		return recordDisplayV2Prepared{}
 	}
+	// A sync may have replaced the file since readerDay. Require the same
+	// ordered content before attaching evidence or opening chapter lines.
+	n := 0
 	for _, x := range g.Lines {
-		if x.Session != recordKey {
-			return nil
+		if x.Session != g.Key {
+			return recordDisplayV2Prepared{}
+		}
+		if n < len(in.Lines) && x.Key == in.Lines[n].ID {
+			l := in.Lines[n]
+			if x.At != l.At || x.End != l.End || x.Text != l.Text {
+				return recordDisplayV2Prepared{}
+			}
+			n++
 		}
 	}
-	// Show the digest once per day for this record: attach it to the first
-	// segment of the record in the current day's groups.
-	for _, other := range groups {
-		if len(other.Lines) == 0 || other.Lines[0].Session != recordKey {
-			continue
-		}
-		if other.Key != g.Key {
-			return nil
-		}
-		break
+	if n != len(in.Lines) {
+		return recordDisplayV2Prepared{}
 	}
-	in, ok := s.recordDigestDisplayInputFor(recordKey)
-	if !ok {
-		return nil
+	// Prepare calls ResolveChapters on the same index used to resolve facts.
+	p, ok := recordDisplayV2Prepare(recordDisplayV2Input{
+		Key: g.Key, GeneratedAt: in.Lines[len(in.Lines)-1].End, Digest: in.Digest, Lines: in.Lines,
+		Chapters: recordDigestV2DisplayChapters(in.Digest.Chapters, in.Lines),
+	}, recordDisplayV2Options{summaryEvidenceMost: 2, evidencePerFact: 2})
+	if !ok || p.summary == nil {
+		return recordDisplayV2Prepared{}
 	}
-	loc := time.UTC
-	if req != nil {
-		loc = zoneOf(req.TZ)
-	}
-	page := st.DigestPage + 1
-	if page < 1 {
-		page = 1
-	}
-	sections, info := recordDigestBuildJournalPage(recordKey, in.Digest, in.Lines, loc, st.Day, g.Key, page)
-	if len(sections) == 0 && info.Pages > 0 && page > info.Pages {
-		page = info.Pages
-		sections, info = recordDigestBuildJournalPage(recordKey, in.Digest, in.Lines, loc, st.Day, g.Key, page)
-	}
-	if len(sections) == 0 {
-		st.DigestPage = 0
-		return nil
-	}
-	if info.Page > 0 {
-		st.DigestPage = info.Page - 1
-	}
-	var navItems []wire.Component
-	if info.Page > 1 {
-		prev := tap(recordDigestJournalPrevID, "上一页摘要")
-		prev.Key = "rd-digest-prev"
-		navItems = append(navItems, prev)
-	}
-	if info.Remaining > 0 || (info.Pages > 0 && info.Page < info.Pages) {
-		next := tap(recordDigestJournalNextID, "下一页摘要")
-		next.Key = "rd-digest-next"
-		navItems = append(navItems, next)
-	}
-	if len(navItems) > 0 {
-		sections = append(sections, wire.Section{
-			Key: recordDigestJournalNavKey, Title: "摘要翻页",
-			Items:  navItems,
-			Footer: "仅翻阅已生成的记录摘要页码，不会重新调用模型或更改任何内容。",
-		})
-	}
-	return sections
+	return p
 }
 
 type recordDigestGuardContext struct {
