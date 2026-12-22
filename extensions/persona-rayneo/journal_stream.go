@@ -64,6 +64,9 @@ func growAtEnd(v *wire.View, what string) {
 }
 func (s *importer) dayStream(v *wire.View, groups []segment, z *time.Location, st *readerState, title, day string) {
 	if len(groups) == 0 {
+		if s.cfg.Gateway {
+			v.Layout = wire.LayoutStack
+		}
 		sec := part(title, prose("这一天还没有同步的转写。"))
 		sec.Key = "day-empty"
 		sec.Items[0].Key = "day-empty-message"
@@ -205,9 +208,26 @@ func metadata(g segment, z *time.Location) string {
 	return a.Format("2006年1月2日") + " · " + label
 }
 
-// The Android streaming renderer supports a narrower set of styles and
-// icons than wire.View. Keep the same stable identities across both transports.
+// journalCost excludes the root and counts each nested grid or carousel tile.
+func journalCost(sections ...wire.Section) int {
+	n := 0
+	for _, s := range sections {
+		n += 1 + len(s.Items)
+		for _, c := range s.Items {
+			n += len(c.Tiles)
+		}
+	}
+	return n
+}
+
+// Keep stable identities when adapting split panes and Android decorations.
 func fitJournal(v *wire.View, platform string) {
+	if v.Layout == wire.LayoutSplit && platform != "web" && platform != "mac" {
+		v.Layout = wire.LayoutStack
+		for i := range v.Sections {
+			v.Sections[i].Pane = ""
+		}
+	}
 	for i := range v.Sections {
 		sec := &v.Sections[i]
 		// Standard hosts have no time column. Place the time at the left
@@ -228,7 +248,21 @@ func fitJournal(v *wire.View, platform string) {
 		for j := range sec.Items {
 			c := &sec.Items[j]
 			if platform == "android" {
+				sec.Icon, sec.IconColor = "", ""
 				c.Icon, c.IconColor = "", ""
+				for k := range c.Badges {
+					c.Badges[k].Color = ""
+				}
+				for k := range c.Facts {
+					c.Facts[k].Icon = ""
+				}
+				for k := range c.Tiles {
+					tile := &c.Tiles[k]
+					tile.Icon, tile.Color = "", ""
+					if tile.Badge != nil {
+						tile.Badge.Color = ""
+					}
+				}
 				if c.Badge != nil {
 					c.Badge.Color = ""
 				}

@@ -73,23 +73,31 @@ func (s *importer) episodeHeader(v *wire.View, g segment, z *time.Location, st r
 	if title == "" {
 		title = short(g.headline(), wire.TitleMost)
 	}
-	if s.cfg.Gateway {
-		if g.Scene == "unknown" {
-			scene = ""
-		}
-		meta += " · " + gatewayMeta(g, p, " · ")
-	}
 	head := wire.Section{Key: "episode", Title: scene, Items: []wire.Component{
 		{Type: "text", Style: "title", Key: "episode-title", Text: title},
 		{Type: "text", Style: "secondary", Key: "episode-meta", Text: meta},
 	}}
 	if s.cfg.Gateway {
+		header := wire.Component{Type: wire.ComponentHeader, Key: "episode-title", Title: title, Subtitle: meta, Badges: statusBadges(len(p.decisions), len(p.followups)), Facts: []wire.Fact{
+			{Icon: "clock", Label: "时长", Value: duration(g)},
+			{Icon: "list", Label: "章节", Value: fmt.Sprintf("%d 章", len(p.chapters))},
+			{Icon: "chat", Label: "原文", Value: fmt.Sprintf("%d 条", len(g.Lines))},
+		}}
+		if len(p.chapters) > 0 {
+			header.Badges = append(header.Badges, wire.Badge{Text: fmt.Sprintf("%d 章", len(p.chapters)), Color: wire.ColorBlue})
+		}
+		if g.Scene != "unknown" && validScene(g.Scene) {
+			_, color := (gatewayEntry{g, p}).visual()
+			header.Badges = append(header.Badges, wire.Badge{Text: scene, Color: color})
+		}
 		if p.location != nil {
-			head.Items = append(head.Items, wire.Component{Type: "text", Style: "secondary", Key: "episode-location", Text: "地点：" + p.location.text})
+			header.Facts = append(header.Facts, wire.Fact{Icon: "location", Label: "地点", Value: gatewayClipPreview(p.location.text, 2000)})
 		}
 		if p.source != nil {
-			head.Items = append(head.Items, wire.Component{Type: "text", Style: "secondary", Key: "episode-origin", Text: "来源：" + p.source.text})
+			header.Facts = append(header.Facts, wire.Fact{Icon: "doc", Label: "来源", Value: gatewayClipPreview(p.source.text, 2000)})
 		}
+		v.Layout = wire.LayoutSplit
+		head = wire.Section{Key: "episode", Pane: wire.PaneSide, Items: []wire.Component{header}, Footer: gatewaySummaryBoundary}
 	} else if g.Source != "" {
 		head.Items = append(head.Items, wire.Component{Type: "text", Style: "secondary", Key: "episode-source", Text: g.Source + " 完整原文入口见“逐句原文”。"})
 	}

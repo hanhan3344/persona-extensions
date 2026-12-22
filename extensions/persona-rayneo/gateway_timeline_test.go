@@ -75,26 +75,26 @@ func TestGatewayTimelineFullDayAndInterval(t *testing.T) {
 				v := &wire.View{Title: "智记", Filter: calendar(day, day), Tabs: weekTabs(day, day)}
 				gatewayDayPage(v, entries[:count], nil, z, &st, "今天 · "+day.Format("2006年1月2日")+" · UTC+8", date)
 				fitJournal(v, platform)
-				checkJournalNodes(t, v)
-				if err := wire.CheckView(v); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := wire.DecodeCheckedStreamViewJSON(encode(v)); err != nil {
-					t.Fatal(err)
-				}
+				checkVisualView(t, v)
 				return v
 			}
 			v := render(readerState{}, 20)
+			if len(v.Sections[1].Items) != 6 || len(v.Sections[0].Items[2].Series[0].Points) > 12 {
+				t.Fatal("review or chart overflow")
+			}
 			rows := detailRows(v)
-			if len(rows) != 20 || firstMore(v) != nil || len(v.Sections) != 20 || rows[0].Title != "04:00 – 04:58  场地布置1" ||
-				rows[19].Title != "23:00 – 23:58  场地布置20" || v.Sections[19].Footer != gatewayTimelineBoundary {
+			if len(rows) != 20 || firstMore(v) != nil || rows[0].Value != "04:00 – 04:58" || rows[0].Title != "场地布置1" || rows[19].Value != "23:00 – 23:58" || rows[19].Title != "场地布置20" || v.Sections[len(v.Sections)-1].Footer != gatewayTimelineBoundary {
 				t.Fatal("the first batch must reach the last digest of the day")
 			}
-			for i, row := range rows {
-				items := v.Sections[i].Items
-				if row.Subtitle != "58 分钟  ·  1 章  ·  1 条原文  ·  1 项后续" || row.Badge == nil || row.Badge.Text != "疑似会议" ||
-					len(items) != 3 || items[1].Text != "场地布置已核对。" || items[2].Text != "后续：复核场地。" || items[2].Style != "secondary" {
-					t.Fatalf("wrong full card %d", i)
+			for _, sec := range v.Sections {
+				for i, row := range sec.Items {
+					if !strings.HasSuffix(row.Key, "-topic") {
+						continue
+					}
+					items := sec.Items[i:]
+					if row.Subtitle != "58 分钟 · 1 章 · 1 条原文" || row.Badge == nil || row.Badge.Text != "1 项后续" || len(items) < 3 || items[1].Text != "场地布置已核对。" || items[2].Text != "> **待核对后续** · 复核场地。" || items[2].Type != wire.ComponentMarkdown {
+						t.Fatalf("wrong full card %s", row.Key)
+					}
 				}
 			}
 			v = render(readerState{Page: 100}, len(entries))
@@ -103,6 +103,10 @@ func TestGatewayTimelineFullDayAndInterval(t *testing.T) {
 				t.Fatal("bad digest interval")
 			}
 			last := render(tail, len(entries))
+			if last.Sections[2].Key == "highlights" {
+				t.Fatal("repeated highlights")
+			}
+			t.Logf("interval at %d, nodes including management %d / %d", tail.Offset, 3+journalCost(v.Sections...), 3+journalCost(last.Sections...))
 			keys := append(detailRowKeys(v), detailRowKeys(last)...)
 			if len(keys) != len(entries) || rdButtonByKey(last, "t-continue") != nil {
 				t.Fatal("missing interval tail")
@@ -136,7 +140,7 @@ func TestGatewayChapterTranscriptUsesOnlyResolvedKeys(t *testing.T) {
 		if err := wire.CheckView(v); err != nil {
 			t.Fatal(err)
 		}
-		checkJournalNodes(t, v)
+		checkVisualView(t, v)
 		rdCheckTurns(t, v, []line{lines[0], lines[2]})
 		if strings.Contains(allText(v), lines[1].Text) {
 			t.Fatal("unresolved line shown")
@@ -171,16 +175,17 @@ func TestGatewaySummaryStreamOversizedFactAndChapters(t *testing.T) {
 			s.episodeHeader(v, g, z, st, "", p)
 			gatewaySummaryStream(v, g, p, z, &st)
 			fitJournal(v, platform)
-			checkJournalNodes(t, v)
-			if err := wire.CheckView(v); err != nil {
-				t.Fatal(err)
+			checkVisualView(t, v)
+			t.Logf("detail page %d nodes %d", page+1, 1+journalCost(v.Sections...))
+			if (page > 0) != (rdButtonByKey(v, "rd-digest-prev") != nil) {
+				t.Fatal("wrong previous page control")
 			}
 			if st.DigestPage != page || len(v.Sections) < 3 || len(v.Sections[1].Items) == 0 {
 				t.Fatal("empty page or stale cursor")
 			}
 			for _, sec := range v.Sections {
 				for _, item := range sec.Items {
-					if strings.HasPrefix(item.Text, "原话（") {
+					if strings.HasPrefix(item.Text, "> 原话（") {
 						quotes++
 						if !strings.HasSuffix(item.Text, fmt.Sprintf("：核对第%d项。", quotes)) {
 							t.Fatal("out-of-order quote")

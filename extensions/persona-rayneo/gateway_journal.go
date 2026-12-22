@@ -28,20 +28,20 @@ func gatewayTabs(value string) *wire.Tabs {
 }
 
 func gatewaySummaryStream(v *wire.View, g segment, p recordDisplayV2Prepared, z *time.Location, st *readerState) {
+	link := rawLink(g, st)
+	link.Pane = wire.PaneSide
+	link.Items[0].Title = "直达逐句原文"
 	if p.title == "" {
 		st.DigestPage = 0
-		sec := wire.Section{Key: "summary", Items: gatewayText("summary", "这条记录暂未整理成智记，可直接切到「逐句原文」查看。")}
-		v.Sections = append(v.Sections, sec, rawLink(g, st))
+		sec := wire.Section{Key: "summary", Pane: wire.PaneMain, Items: gatewayText("summary", "这条记录暂未整理成智记，可直接切到「逐句原文」查看。")}
+		v.Sections = append(v.Sections, sec, link)
 		return
 	}
 
 	// Keep each fact with its quotes and each chapter with its summary.
 	// A single oversized block may exceed the normal page size, but must
 	// leave room for the root, header, section and page controls.
-	maxBlock := journalNodes - 1 - 1 - 3
-	for _, sec := range v.Sections {
-		maxBlock -= 1 + len(sec.Items)
-	}
+	maxBlock := journalNodes - 1 - 1 - 3 - journalCost(v.Sections...) - journalCost(link)
 	var pages [][]wire.Section
 	var page []wire.Section
 	used := 0
@@ -54,7 +54,9 @@ func gatewaySummaryStream(v *wire.View, g segment, p recordDisplayV2Prepared, z 
 				used = 0
 			}
 			if len(page) == 0 || page[len(page)-1].Key != block.Key {
-				page = append(page, wire.Section{Key: block.Key, Title: block.Title, Footer: block.Footer})
+				section := block
+				section.Items = nil
+				page = append(page, section)
 			}
 			sec := &page[len(page)-1]
 			sec.Items = append(sec.Items, block.Items[:n]...)
@@ -63,36 +65,48 @@ func gatewaySummaryStream(v *wire.View, g segment, p recordDisplayV2Prepared, z 
 		}
 	}
 	facts := func(key, title, footer string, list []recordDisplayV2Fact, quote bool) {
-		if len(pages) == 0 && len(page) == 0 {
-			footer = gatewaySummaryBoundary + footer
+		sec := wire.Section{Key: key, Title: title, Footer: footer, Pane: wire.PaneMain, Icon: "star", IconColor: "blue"}
+		switch key {
+		case "decisions":
+			sec.Pane, sec.Icon, sec.IconColor = wire.PaneSide, "check", "green"
+		case "followups":
+			sec.Pane, sec.Icon, sec.IconColor = wire.PaneSide, "bell", "amber"
 		}
 		for i, f := range list {
 			prefix := fmt.Sprintf("%s-f%d", key, i)
 			items := gatewayText(prefix, f.text)
+			for k := range items {
+				items[k].Type = wire.ComponentMarkdown
+				items[k].Text = escapeMarkdownInline(items[k].Text)
+				if quote {
+					items[k].Text = "**" + items[k].Text + "**"
+				}
+			}
 			if quote {
 				for j, ev := range f.evidence {
-					text := "原话（" + stamp(ev.at, z) + "）：" + ev.quote
+					text := "原话（" + stamp(ev.at, z) + "）：" + escapeMarkdownInline(ev.quote)
 					if ev.truncated {
 						text += recordDisplayV2QuoteOmittedNote
 					}
-					items = append(items, wire.Component{Type: "text", Style: "secondary", Key: fmt.Sprintf("%s-e%d", prefix, j), Text: text})
+					items = append(items, wire.Component{Type: wire.ComponentMarkdown, Key: fmt.Sprintf("%s-e%d", prefix, j), Text: "> " + text})
 				}
 			}
-			add(wire.Section{Key: key, Title: title, Footer: footer, Items: items})
+			sec.Items = items
+			add(sec)
 		}
 	}
+	facts("decisions", "决定", "", p.decisions, true)
+	facts("followups", "待核对后续", gatewayFollowupBoundary, p.followups, true)
 	if p.summary != nil {
 		facts("summary", "核心总结", "", []recordDisplayV2Fact{*p.summary}, false)
 	}
-	facts("decisions", "决定", "", p.decisions, true)
-	facts("followups", "后续事项", gatewayFollowupBoundary, p.followups, true)
 	if len(p.chapters) == 0 || p.summary == nil {
 		facts("topics", "话题要点", "", p.topics, false)
 	}
 	for i, c := range p.chapters {
-		sec := gatewayChapterSection(c, z, st)
+		sec := gatewayChapterSection(c, z, st, i)
 		if i == 0 {
-			sec.Title = "章节"
+			sec.Title, sec.Icon, sec.IconColor = "章节时间轴", "clock", "indigo"
 		}
 		if i == len(p.chapters)-1 {
 			sec.Footer = gatewayChapterBoundary
@@ -104,13 +118,14 @@ func gatewaySummaryStream(v *wire.View, g segment, p recordDisplayV2Prepared, z 
 	}
 	if len(pages) == 0 {
 		st.DigestPage = 0
-		v.Sections = append(v.Sections, rawLink(g, st))
+		v.Sections = append(v.Sections, link)
 		return
 	}
 	st.DigestPage = min(st.DigestPage, len(pages)-1)
 	v.Sections = append(v.Sections, pages[st.DigestPage]...)
+	v.Sections = append(v.Sections, link)
 	if len(pages) > 1 {
-		nav := wire.Section{Key: recordDigestJournalNavKey, Title: fmt.Sprintf("第 %d/%d 页", st.DigestPage+1, len(pages))}
+		nav := wire.Section{Key: recordDigestJournalNavKey, Pane: wire.PaneMain, Title: fmt.Sprintf("第 %d/%d 页", st.DigestPage+1, len(pages))}
 		if st.DigestPage > 0 {
 			prev := tap(recordDigestJournalPrevID, "上一页")
 			prev.Key = "rd-digest-prev"
@@ -125,19 +140,19 @@ func gatewaySummaryStream(v *wire.View, g segment, p recordDisplayV2Prepared, z 
 	}
 }
 
-func gatewayChapterSection(c recordDisplayV2ChapterOut, z *time.Location, st *readerState) wire.Section {
+func gatewayChapterSection(c recordDisplayV2ChapterOut, z *time.Location, st *readerState, idx int) wire.Section {
 	anchor := c.lineKeys[0]
 	key := "c" + anchor
 	state := readerState{Day: st.Day, Key: st.Key, Mode: "chapter_raw", Chapter: anchor}
-	row := wire.Component{Key: key + "-topic", Type: "row", Icon: "doc",
-		Title:    gatewaySpan(segment{From: c.at, To: c.end}, z) + "  " + c.title,
-		Subtitle: fmt.Sprintf("%d 条原文  ·  查看本段逐句原文", len(c.lineKeys)),
+	row := wire.Component{Key: key + "-topic", Type: "row", Avatar: &wire.Avatar{Text: fmt.Sprintf("%02d", idx+1)},
+		Title: c.title, Value: gatewaySpan(segment{From: c.at, To: c.end}, z),
+		Subtitle: fmt.Sprintf("%s · %d 条原文", duration(segment{From: c.at, To: c.end}), len(c.lineKeys)),
 		Action:   nav("chapter_raw", c.title, state)}
 	text := "本章无可用安全摘要，点击上方可查看本段逐句原文。"
 	if c.summary != nil {
 		text = c.summary.text
 	}
-	return wire.Section{Key: key, Items: append([]wire.Component{row}, gatewayText(key+"-summary", text)...)}
+	return wire.Section{Pane: wire.PaneMain, Key: key, Items: append([]wire.Component{row}, gatewayText(key+"-summary", text)...)}
 }
 
 func gatewayTranscript(v *wire.View, g segment, z *time.Location, st *readerState) {

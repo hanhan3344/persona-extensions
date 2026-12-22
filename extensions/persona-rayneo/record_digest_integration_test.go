@@ -681,7 +681,7 @@ func rdCheckSummary(t *testing.T, v *wire.View, n int) {
 		}
 	}
 	rdCheckGatewayTabs(t, v, "summary")
-	if v.Title != "智记详情" || !strings.Contains(v.Sections[0].Items[1].Text, fmt.Sprintf(" · %d 条原文", n)) ||
+	if v.Title != "智记详情" || v.Sections[0].Items[0].Type != wire.ComponentHeader || v.Sections[0].Items[0].Facts[2].Value != fmt.Sprintf("%d 条", n) ||
 		slices.ContainsFunc(v.Sections[0].Items, func(c wire.Component) bool { return c.Key == "episode-source" }) {
 		t.Fatal("missing session header or internal source row")
 	}
@@ -742,7 +742,7 @@ func TestRecordDigestIntegrationRawOnlyAndMedia(t *testing.T) {
 			if i == 0 && page.Sections[0].Title != "" {
 				t.Fatal("unexpected unknown scene")
 			}
-			if i == 1 && !rdContainsAll(allText(page), "疑似直播", "有面向直播间观众的用语", "媒体内容仅供回顾，不视为你的观点或承诺。") {
+			if i == 1 && !rdContainsAll(allText(page)+page.Sections[0].Items[0].Badges[0].Text, "疑似直播", "有面向直播间观众的用语", "媒体内容仅供回顾，不视为你的观点或承诺。") {
 				t.Fatal("missing media warning")
 			}
 		}
@@ -837,11 +837,11 @@ func TestGatewayNativeSummaryEvidence(t *testing.T) {
 		checkJournalNodes(t, v)
 		rdCheckSummary(t, v, 4)
 		text := allText(v)
-		if !rdContainsAll(text, "11:25 – 12:09", "44 分钟 · 4 条原文", "话题要点", "整理进展。", "决定", "安排已调整。", "后续事项", "复核验收结果。", "原话（11:36）：时间改到下周。", "原话（11:58）：核对场地布置。", recordDisplayV2QuoteOmittedNote, "仅为转写提及，仅供核对，不代表待办、承诺或授权。") ||
-			strings.Count(text, "原话（") != 3 || len(v.Sections) != 5 {
+		if !rdContainsAll(text, "11:25 – 12:09", "话题要点", "整理进展。", "决定", "安排已调整。", "待核对后续", "复核验收结果。", "原话（11:36）：时间改到下周。", "原话（11:58）：核对场地布置。", recordDisplayV2QuoteOmittedNote, "仅为转写提及，仅供核对，不代表待办、承诺或授权。") ||
+			strings.Count(text, "原话（") != 3 || len(v.Sections) != 6 || v.Sections[0].Items[0].Facts[0].Value != "44 分钟" {
 			t.Fatal("missing or excessive evidence")
 		}
-		items := v.Sections[1].Items
+		items := v.Sections[3].Items
 		if len(items) != 2 || items[0].Text+items[1].Text != summary {
 			t.Fatal("long summary lost content")
 		}
@@ -888,10 +888,10 @@ func TestGatewaySummaryStreamLongFactPageGuard(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkJournalNodes(t, v)
-			if len(v.Sections) != 2 || v.Sections[1].Key != tc.key || len(v.Sections[1].Items) != 46 {
+			if len(v.Sections) != 3 || v.Sections[1].Key != tc.key || len(v.Sections[1].Items) != 46 {
 				t.Fatalf("%s/%s: first page missing or empty: sections=%d", tc.key, platform, len(v.Sections))
 			}
-			if v.Sections[1].Footer != tc.want {
+			if v.Sections[0].Footer+v.Sections[1].Footer != tc.want {
 				t.Fatalf("%s/%s: wrong first-block boundary %q", tc.key, platform, v.Sections[1].Footer)
 			}
 			if rdButtonByKey(v, "rd-digest-next") != nil || strings.Contains(allText(v), "第 1/") {
@@ -957,17 +957,17 @@ func TestRecordDigestIntegrationFilteredSummaryKeepsSafeFactsAndChapters(t *test
 			v := journalCall(t, s, platform, "", "", nil)
 			rows := detailRows(v)
 			if len(rows) != 1 || !strings.HasSuffix(rows[0].Title, d.Title) || rows[0].Badge != nil ||
-				rows[0].Subtitle != "12 秒  ·  3 章  ·  12 条原文" || strings.Contains(rows[0].Subtitle, "仅原文") {
+				rows[0].Subtitle != "12 秒 · 要点：投影调整已核对；幕布调整已核对。" || strings.Contains(rows[0].Subtitle, "仅原文") {
 				t.Fatalf("unexpected list row: %+v", rows)
 			}
 			detail := journalCall(t, s, platform, rows[0].Action.Push.State, "", nil)
 			rdCheckSummary(t, detail, len(clips))
 			text := allText(detail)
 			if strings.Contains(text+allText(v), "保密") || strings.Contains(text, blockedSummary) ||
-				len(v.Sections[0].Items) != 2 || v.Sections[0].Items[1].Text != "要点：投影调整已核对；幕布调整已核对。" ||
-				len(detail.Sections) != 2+len(d.Chapters) || detail.Sections[0].Title != "" ||
-				detail.Sections[0].Items[0].Text != d.Title || !strings.Contains(detail.Sections[0].Items[1].Text, " · 3 章 · 12 条原文") ||
-				detail.Sections[1].Key != "topics" || detail.Sections[1].Title != "话题要点" || detail.Sections[1].Footer != boundary {
+
+				len(detail.Sections) != 3+len(d.Chapters) || detail.Sections[0].Title != "" ||
+				detail.Sections[0].Items[0].Title != d.Title || detail.Sections[0].Items[0].Facts[1].Value != "3 章" ||
+				detail.Sections[1].Key != "topics" || detail.Sections[1].Title != "话题要点" || detail.Sections[0].Footer != boundary {
 				t.Fatal("filtered summary leaked or safe topic view incomplete")
 			}
 			if !rdContainsAll(text, "投影调整已核对。", "幕布调整已核对。", "音响调整已核对。") || strings.Contains(text, "总结") {
@@ -1017,29 +1017,21 @@ func TestRecordDigestIntegrationDayListReadsStoredTitles(t *testing.T) {
 						t.Fatal("missing day list or trailing management section")
 					}
 					for i, id := range ids {
-						want := fmt.Sprintf("%02d:00:00 – %02d:00:02  %s", 10+i, 10+i, digests[id].Title)
-						items := v.Sections[i].Items
-						if len(items) != 2 || items[0].Type != "row" || items[0].Action.Push.Title != "智记详情" || items[1].Type != "text" ||
-							items[1].Style != "" || items[1].Text != digests[id].Summary.Text || platform != "android" && items[0].Icon != "doc" {
-							t.Fatalf("missing two-item digest card: %+v", items)
-						}
+						want := digests[id].Title
 						row := rdButtonByKey(v, timeKey(id, i)+"-topic")
-						if row == nil || row.Title != want {
+						if row == nil || row.Title != want || row.Value != fmt.Sprintf("%02d:00:00 – %02d:00:02", 10+i, 10+i) || row.Action.Push.Title != "智记详情" || platform != "android" && row.Icon == "" {
 							t.Fatalf("missing original session row titled %q", want)
 						}
 					}
 					if hub.callCount() != 0 {
 						t.Fatalf("browsing the day list made %d model calls", hub.callCount())
 					}
-					if v.Title != "智记" || len(detailRows(v)) != len(ids) || len(v.Sections) != len(ids)+1 ||
-						strings.Contains(allText(v), "官方转写 ·") || strings.Contains(allText(v), "内容分页") || v.Sections[len(ids)-1].Footer != gatewayTimelineBoundary {
+					if v.Title != "智记" || len(detailRows(v)) != len(ids) || v.Sections[0].Key != "overview-day" ||
+						strings.Contains(allText(v), "官方转写 ·") || strings.Contains(allText(v), "内容分页") || v.Sections[len(v.Sections)-2].Footer != gatewayTimelineBoundary {
 						t.Fatal("expected a single native day list with a trailing boundary")
 					}
 					for _, row := range detailRows(v) {
-						want := "2 秒  ·  2 条原文"
-						if count > 0 {
-							want = "2 秒  ·  1 章  ·  2 条原文"
-						}
+						want := "2 秒 · 已整理回归测试结果。"
 						if row.Badge != nil || row.Subtitle != want {
 							t.Fatalf("unexpected row: %+v", row)
 						}
@@ -1164,15 +1156,15 @@ func TestRecordDigestAlignChapterPrivacy(t *testing.T) {
 // including chapters with filtered summaries, and compare all four turns.
 func rdCheckChapters(t *testing.T, s *importer, platform string, detail *wire.View, cs []recordChapter, clips []line, filtered int) {
 	t.Helper()
-	if detail.Sections[len(detail.Sections)-1].Footer != gatewayChapterBoundary || len(parseInline(detail)) != 0 {
+	if detail.Sections[len(detail.Sections)-2].Footer != gatewayChapterBoundary || len(parseInline(detail)) != 0 {
 		t.Fatal("missing chapter boundary or unsolicited raw text")
 	}
 	for i, c := range cs {
-		sec := detail.Sections[len(detail.Sections)-len(cs)+i]
+		sec := detail.Sections[len(detail.Sections)-1-len(cs)+i]
 		row := sec.Items[0]
 		span := fmt.Sprintf("10:00:%02d – 10:00:%02d", 4*i, 4*i+4)
-		if row.Key != "c"+c.StartID+"-topic" || row.Title != span+"  "+c.Title || row.Action.ID != "chapter_raw" ||
-			row.Action.Push == nil || row.Action.Push.Title != c.Title || row.Subtitle != "4 条原文  ·  查看本段逐句原文" {
+		if row.Key != "c"+c.StartID+"-topic" || row.Title != c.Title || row.Value != span || row.Avatar == nil || row.Avatar.Text != fmt.Sprintf("%02d", i+1) || row.Icon != "" || row.Action.ID != "chapter_raw" ||
+			row.Action.Push == nil || row.Action.Push.Title != c.Title || row.Subtitle != "4 秒 · 4 条原文" {
 			t.Fatalf("wrong chapter row %d: %+v", i, row)
 		}
 		want := c.Summary
@@ -1253,24 +1245,23 @@ func TestRecordDigestIntegrationStoredSemanticChapters(t *testing.T) {
 			for _, platform := range rdJournalPlatforms {
 				v := journalCall(t, s, platform, "", "", nil)
 				cards := detailRows(v)
-				if len(cards) != 1 || !strings.HasSuffix(cards[0].Title, d.Title) || !strings.Contains(cards[0].Subtitle, fmt.Sprintf("  ·  %d 章  ·  %d 条原文", count, len(clips))) {
+				if len(cards) != 1 || !strings.HasSuffix(cards[0].Title, d.Title) || !strings.Contains(cards[0].Subtitle, fmt.Sprintf(" · %d 章 · %d 条原文", count, len(clips))) {
 					t.Fatalf("missing %d chapters on %s", count, platform)
 				}
 				detail := journalCall(t, s, platform, cards[0].Action.Push.State, "", nil)
 				rdCheckSummary(t, detail, len(clips))
-				items := v.Sections[0].Items
-				if len(items) != 3 || !strings.HasSuffix(cards[0].Subtitle, "  ·  1 项决定  ·  1 项后续") || items[1].Text != d.Summary.Text ||
-					items[2].Style != "secondary" || items[2].Text != "决定：确定幕布位置。" {
+				items := v.Sections[2].Items
+				if len(items) != 4 || cards[0].Badge == nil || items[1].Text != d.Summary.Text || items[2].Type != wire.ComponentMarkdown || !rdContainsAll(items[2].Text, "> **决定** · 确定幕布位置。", "> **待核对后续** · 复核投影亮度。") {
 					t.Fatalf("missing digest preview or action hint: %+v", items)
 				}
 				text := allText(detail)
-				if detail.Sections[0].Title != "" || detail.Sections[0].Items[0].Text != d.Title || !strings.Contains(detail.Sections[0].Items[1].Text, fmt.Sprintf(" · %d 章 · %d 条原文", count, len(clips))) ||
+				if detail.Sections[0].Title != "" || detail.Sections[0].Items[0].Title != d.Title || detail.Sections[0].Items[0].Facts[1].Value != fmt.Sprintf("%d 章", count) ||
 					strings.Count(text, d.Summary.Text) != 1 || !strings.Contains(text, d.Chapters[0].Title) || strings.Contains(text, "页") ||
 					strings.Contains(text, "话题要点") || strings.Contains(text, "多余的重复要点") || strings.Contains(text, "保密") || strings.Contains(text, "音响已核对") {
 					t.Fatal("duplicate, missing or blocked content in summary")
 				}
-				if len(detail.Sections) != 4+count || detail.Sections[1].Key != "summary" || detail.Sections[1].Footer != gatewaySummaryBoundary ||
-					detail.Sections[2].Key != "decisions" || detail.Sections[3].Key != "followups" || detail.Sections[3].Footer != gatewayFollowupBoundary ||
+				if len(detail.Sections) != 5+count || detail.Sections[3].Key != "summary" || detail.Sections[0].Footer != gatewaySummaryBoundary ||
+					detail.Sections[1].Key != "decisions" || detail.Sections[2].Key != "followups" || detail.Sections[2].Footer != gatewayFollowupBoundary ||
 					!rdContainsAll(text, "确定幕布位置。", "原话（10:00）："+clips[4].Text, "复核投影亮度。", "原话（10:00）："+clips[1].Text) {
 					t.Fatal("summary, decisions and follow-ups should lead the chapters")
 				}
@@ -1324,7 +1315,7 @@ func TestRecordDigestIntegrationChapterPages(t *testing.T) {
 		v := journalCall(t, s, platform, "", "", nil)
 		detail := journalCall(t, s, platform, jump(t, v, "detail"), "", nil)
 		rdCheckSummary(t, detail, len(clips))
-		if len(detail.Sections) != 11 || detail.Sections[10].Items[0].Key != "c"+clips[23].Key+"-topic" {
+		if len(detail.Sections) != 12 || detail.Sections[10].Items[0].Key != "c"+clips[23].Key+"-topic" {
 			t.Fatal("last chapter unreachable")
 		}
 		items := detail.Sections[2].Items
@@ -1408,16 +1399,13 @@ func TestRecordDigestTimelineAcrossMidnight(t *testing.T) {
 		if len(cards) != 1 || !strings.HasSuffix(cards[0].Title, "验收进度01") {
 			t.Fatal("missing start day card")
 		}
-		want := "昨天 · " + yesterday.Format("2006年1月2日") + " · UTC+8 · 1 条智记"
-		if platform == "android" {
-			want = "智记时间线 · UTC+8"
-		}
-		if v.Sections[0].Title != want {
-			t.Fatalf("day title %q", v.Sections[0].Title)
+		head := v.Sections[0].Items[0]
+		if head.Title != "昨天 · "+yesterday.Format("1月2日") || !strings.Contains(head.Subtitle, "UTC+8") || head.Badges[0].Text != "1 条智记" {
+			t.Fatal("day header")
 		}
 		detail := journalCall(t, s, platform, cards[0].Action.Push.State, "", nil)
 		chapters := journalCall(t, s, platform, jump(t, detail, "chapter_raw"), "", nil)
-		if !rdContainsAll(cards[0].Title, yesterday.Format("2006年1月2日"), today.Format("2006年1月2日"), "23:59", "00:00") ||
+		if !rdContainsAll(cards[0].Value, yesterday.Format("2006年1月2日"), today.Format("2006年1月2日"), "23:59", "00:00") ||
 			chapters.Title != "验收讨论" || !rdContainsAll(allText(chapters), today.Format("2006年1月2日"), "23:59", "00:00", "2 条原文") || len(parseInline(chapters)) != 2 {
 			t.Fatal("cross-midnight chapter lost its range")
 		}
@@ -1446,8 +1434,8 @@ func TestRecordDigestTimelinePagingAndNodeBudget(t *testing.T) {
 	for _, platform := range rdJournalPlatforms {
 		t.Run(platform, func(t *testing.T) {
 			v := journalCall(t, s, platform, "", "", nil)
-			if len(detailRows(v)) != 20 || v.Sections[19].More == nil || v.Sections[19].Footer != gatewayTimelineBoundary ||
-				v.Sections[20].Key != "unorganized" || v.Sections[21].Key != "manage" || strings.Contains(allText(v), "核对原文第") {
+			if len(detailRows(v)) != 20 || v.Sections[len(v.Sections)-3].More == nil || v.Sections[len(v.Sections)-3].Footer != gatewayTimelineBoundary ||
+				v.Sections[len(v.Sections)-2].Key != "unorganized" || v.Sections[len(v.Sections)-1].Key != "manage" || strings.Contains(allText(v), "核对原文第") {
 				t.Fatal("missing digest expansion or interleaved raw transcript")
 			}
 			more := journalCall(t, s, platform, v.State, "more", nil)
@@ -1456,12 +1444,12 @@ func TestRecordDigestTimelinePagingAndNodeBudget(t *testing.T) {
 				t.Fatal("unstable expansion")
 			}
 			for i, row := range rows {
-				if !strings.HasSuffix(row.Title, fmt.Sprintf("验收进度%02d", i+1)) || more.Sections[i].Items[1].Text != "整理验收记录。" {
+				if !strings.HasSuffix(row.Title, fmt.Sprintf("验收进度%02d", i+1)) || !strings.HasSuffix(row.Subtitle, "整理验收记录。") {
 					t.Fatalf("missing preview or out of order %d", i)
 				}
 			}
 			link := rdButtonByKey(more, "t-unorganized")
-			if link == nil || link.Title != "未整理转写（150 条）" || link.Action.ID != "unorganized" || more.Sections[41].Key != "manage" {
+			if link == nil || link.Title != "未整理转写（150 条）" || link.Action.ID != "unorganized" || more.Sections[len(more.Sections)-1].Key != "manage" {
 				t.Fatal("unorganized entry missing")
 			}
 			rawList := journalCall(t, s, platform, link.Action.Push.State, "", nil)

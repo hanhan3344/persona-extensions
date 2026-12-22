@@ -86,38 +86,6 @@ func gatewayPreview(p recordDisplayV2Prepared) (preview, hint string) {
 	return preview, hint
 }
 
-func (entry gatewayEntry) section(day string, z *time.Location, i int) wire.Section {
-	g, p := entry.group, entry.digest
-	key := timeKey(g.Key, i)
-	row := wire.Component{Type: "row", Key: key + "-topic", Icon: "doc", Subtitle: gatewayMeta(g, p, "  ·  ")}
-	if g.Scene != "unknown" && validScene(g.Scene) {
-		_, color := g.icon()
-		row.Badge = &wire.Badge{Text: g.label(), Color: color}
-	}
-	next := readerState{Day: day, Key: g.Key}
-	prefix := gatewaySpan(g, z) + "  "
-	if p.title == "" {
-		row.Title = prefix + short(g.headline(), 32)
-		next.Mode = "raw"
-		row.Action = nav("raw", "逐句原文", next)
-		return wire.Section{Key: key, Items: []wire.Component{row}}
-	}
-	row.Title = prefix + p.title
-	row.Action = nav("detail", "智记详情", next)
-	if n := len(p.decisions); n > 0 {
-		row.Subtitle += fmt.Sprintf("  ·  %d 项决定", n)
-	}
-	if n := len(p.followups); n > 0 {
-		row.Subtitle += fmt.Sprintf("  ·  %d 项后续", n)
-	}
-	preview, hint := gatewayPreview(p)
-	sec := wire.Section{Key: key, Items: []wire.Component{row, {Type: "text", Key: key + "-preview", Text: preview}}}
-	if hint != "" {
-		sec.Items = append(sec.Items, wire.Component{Type: "text", Key: key + "-hint", Text: hint, Style: "secondary"})
-	}
-	return sec
-}
-
 func (s *importer) gatewayDayStream(v *wire.View, groups []segment, z *time.Location, st *readerState, title, day string) {
 	var digested, rawOnly []gatewayEntry
 	for _, g := range groups {
@@ -132,6 +100,7 @@ func (s *importer) gatewayDayStream(v *wire.View, groups []segment, z *time.Loca
 }
 
 func gatewayDayPage(v *wire.View, digested, rawOnly []gatewayEntry, z *time.Location, st *readerState, title, day string) {
+	v.Layout = wire.LayoutStack
 	entries := digested
 	footer, more := gatewayTimelineBoundary, "智记"
 	switch {
@@ -146,40 +115,89 @@ func gatewayDayPage(v *wire.View, digested, rawOnly []gatewayEntry, z *time.Loca
 		entries = rawOnly
 		footer, more = gatewayRawBoundary, "转写"
 		v.Sections = append(v.Sections, wire.Section{Key: "day-hint", Items: gatewayText("day-hint", "这一天还没有整理好的智记，以下为已同步的原始转写，点开直接查看逐句原文。")})
-	default:
-		title += fmt.Sprintf(" · %d 条智记", len(digested))
 	}
-
 	if st.Offset >= len(entries) {
 		st.Offset, st.Page = 0, 0
 	}
-	// Reserve the root, management, an interval link and either the
-	// raw-only hint or the unorganized link. Each card costs 2–4 nodes.
-	budget := journalNodes - (1 + 2 + 2 + 2)
-	stop := min(len(entries), st.Offset+(st.Page+1)*gatewayDigestPage)
-	end := st.Offset
-	for ; end < stop; end++ {
-		sec := entries[end].section(day, z, end)
-		budget -= 1 + len(sec.Items)
-		if budget < 0 {
-			break
+	visual := len(digested) > 0 && st.Mode == ""
+	if visual {
+		v.Layout = wire.LayoutSplit
+		v.Sections = append(v.Sections, gatewayOverview(entries, z, title))
+		if review := gatewayReview(entries, day, z); len(review.Items) > 0 {
+			v.Sections = append(v.Sections, review)
 		}
-		v.Sections = append(v.Sections, sec)
+		if len(entries) >= 2 && st.Offset == 0 {
+			v.Sections = append(v.Sections, gatewayHighlights(entries, day, z))
+		}
 	}
-	v.Sections[0].Title = title
-	v.Sections[len(v.Sections)-1].Footer = footer
-	if end < stop {
-		tail := readerState{Day: day, Mode: st.Mode, Offset: end}
-		row := wire.Component{Type: "row", Key: "t-continue", Title: stamp(entries[end].group.From, z) + " 起的记录", Icon: "clock", Action: nav("interval", v.Title, tail)}
-		v.Sections = append(v.Sections, wire.Section{Key: "day-tail", Items: []wire.Component{row}})
-	} else if end < len(entries) {
-		growAtEnd(v, more)
-	}
-	if len(digested) > 0 && len(rawOnly) > 0 && st.Mode != "unorganized" {
+	var links []wire.Section
+	if visual && len(rawOnly) > 0 {
 		row := wire.Component{Type: "row", Key: "t-unorganized", Icon: "clock",
 			Title:    fmt.Sprintf("未整理转写（%d 条）", len(rawOnly)),
 			Subtitle: "包含尚未生成智记或疑似媒体外放的原始转写，点开查看逐句原文",
 			Action:   nav("unorganized", "未整理转写", readerState{Day: day, Mode: "unorganized"})}
-		v.Sections = append(v.Sections, wire.Section{Key: "unorganized", Items: []wire.Component{row}})
+		links = append(links, wire.Section{Key: "unorganized", Pane: wire.PaneSide, Items: []wire.Component{row}})
 	}
+
+	// Root, management row and possible interval row, including their sections.
+	budget := journalNodes - 1 - 2 - 2 - journalCost(v.Sections...) - journalCost(links...)
+	stop := min(len(entries), st.Offset+(st.Page+1)*gatewayDigestPage)
+	end := st.Offset
+	var period dayPeriod
+	var start, latest int64
+	var count int
+	for ; end < stop; end++ {
+		e := entries[end]
+		g := e.group
+		key := timeKey(g.Key, end)
+		if !visual {
+			next := readerState{Day: day, Key: g.Key, Mode: "raw"}
+			row := wire.Component{Type: "row", Key: key + "-topic", Icon: "doc", Title: gatewaySpan(g, z) + "  " + short(g.headline(), 32), Subtitle: gatewayMeta(g, e.digest, "  ·  "), Action: nav("raw", "逐句原文", next)}
+			if g.Scene != "unknown" && validScene(g.Scene) {
+				_, color := g.icon()
+				row.Badge = &wire.Badge{Text: g.label(), Color: color}
+			}
+			sec := wire.Section{Key: key, Items: []wire.Component{row}}
+			budget -= journalCost(sec)
+			if budget < 0 {
+				break
+			}
+			v.Sections = append(v.Sections, sec)
+			continue
+		}
+		next := periodAt(g.From, z)
+		items := e.timelineItems(day, key, z)
+		// Each entry pays for either a new period section or one divider.
+		budget -= journalCost(wire.Section{Items: items})
+		if budget < 0 {
+			break
+		}
+		if period != next {
+			period, start, latest, count = next, g.From, g.To, 0
+			v.Sections = append(v.Sections, wire.Section{Key: key + "-period", Pane: wire.PaneMain, Icon: period.icon, IconColor: period.color})
+		} else {
+			items = append([]wire.Component{{Type: wire.ComponentDivider, Key: key + "-divider"}}, items...)
+		}
+		count++
+		latest = max(latest, g.To)
+		sec := &v.Sections[len(v.Sections)-1]
+		sec.Title = fmt.Sprintf("%s · %s · %d 场", period.name, span(segment{From: start, To: latest}, z), count)
+		sec.Items = append(sec.Items, items...)
+	}
+	if !visual {
+		v.Sections[0].Title = title
+	}
+	v.Sections[len(v.Sections)-1].Footer = footer
+	if end < stop {
+		tail := readerState{Day: day, Mode: st.Mode, Offset: end}
+		row := wire.Component{Type: "row", Key: "t-continue", Title: stamp(entries[end].group.From, z) + " 起的记录", Icon: "clock", Action: nav("interval", v.Title, tail)}
+		tailSection := wire.Section{Key: "day-tail", Items: []wire.Component{row}}
+		if visual {
+			tailSection.Pane = wire.PaneMain
+		}
+		v.Sections = append(v.Sections, tailSection)
+	} else if end < len(entries) {
+		growAtEnd(v, more)
+	}
+	v.Sections = append(v.Sections, links...)
 }

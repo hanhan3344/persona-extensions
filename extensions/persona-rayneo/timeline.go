@@ -349,7 +349,7 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		dayTitle += sep + utcLabel(d)
 		st.TimelinePage = 0
 		s.dayStream(v, groups, z, &st, dayTitle, d.Format(time.DateOnly))
-		if r.Platform == "android" {
+		if r.Platform == "android" && v.Layout != wire.LayoutSplit {
 			v.Sections[0].Title = "时间线  ·  " + utcLabel(d)
 			if s.cfg.Gateway && len(groups) > 0 {
 				v.Sections[0].Title = "智记时间线 · " + utcLabel(d)
@@ -357,6 +357,9 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		}
 		manage := part("", wire.Component{Key: "t-manage", Type: "row", Title: "时间线管理", Icon: "settings", Action: nav("manage", "时间线管理", readerState{Mode: "manage", Binding: hashID(base)})})
 		manage.Key = "manage"
+		if v.Layout == wire.LayoutSplit {
+			manage.Pane = wire.PaneSide
+		}
 		v.Sections = append(v.Sections, manage)
 	} else {
 		i := indexOf(groups, st.Key)
