@@ -8,15 +8,22 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-func (st *readerState) navigate(action string, values map[string]string) bool {
+func (st *readerState) navigate(action string, values map[string]string, gateway bool) bool {
 	if action == "tab" {
-		if st.Mode != "" && st.Mode != "chapters" {
+		if st.Mode != "" && st.Mode != "chapters" && !(gateway && st.Mode == "raw") {
 			return false
 		}
 		next := readerState{Day: st.Day, Key: st.Key}
 		switch values["tab"] {
 		case "chapters":
-			next.Mode = "chapters"
+			if !gateway {
+				next.Mode = "chapters"
+			}
+		case "raw":
+			if !gateway {
+				return false
+			}
+			next.Mode = "raw"
 		case "summary":
 		default:
 			return false
@@ -52,10 +59,15 @@ func (st *readerState) navigate(action string, values map[string]string) bool {
 }
 
 func (s *importer) episodeHeader(v *wire.View, g segment, z *time.Location, st readerState, warning string, p recordDisplayV2Prepared) {
-	v.Title = "会话详情"
-	v.Tabs = &wire.Tabs{Name: "tab", Value: "summary", Action: wire.Action{ID: "tab"}, Items: []wire.Tab{{Title: "总结", Value: "summary"}, {Title: "章节", Value: "chapters"}}}
-	if st.Mode == "chapters" {
-		v.Tabs.Value = "chapters"
+	if s.cfg.Gateway {
+		v.Title = "智记详情"
+		v.Tabs = gatewayTabs("summary")
+	} else {
+		v.Title = "会话详情"
+		v.Tabs = &wire.Tabs{Name: "tab", Value: "summary", Action: wire.Action{ID: "tab"}, Items: []wire.Tab{{Title: "总结", Value: "summary"}, {Title: "章节", Value: "chapters"}}}
+		if st.Mode == "chapters" {
+			v.Tabs.Value = "chapters"
+		}
 	}
 	title, meta, scene := p.title, metadata(g, z), g.label()
 	if title == "" {
@@ -65,10 +77,7 @@ func (s *importer) episodeHeader(v *wire.View, g segment, z *time.Location, st r
 		if g.Scene == "unknown" {
 			scene = ""
 		}
-		meta += fmt.Sprintf(" · %s · %d 条原文", duration(g), len(g.Lines))
-		if len(p.chapters) > 0 {
-			meta += fmt.Sprintf(" · %d 章", len(p.chapters))
-		}
+		meta += " · " + gatewayMeta(g, p, " · ")
 	}
 	head := wire.Section{Key: "episode", Title: scene, Items: []wire.Component{
 		{Type: "text", Style: "title", Key: "episode-title", Text: title},

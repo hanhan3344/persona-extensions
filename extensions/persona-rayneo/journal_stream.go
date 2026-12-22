@@ -70,6 +70,10 @@ func (s *importer) dayStream(v *wire.View, groups []segment, z *time.Location, s
 		v.Sections = []wire.Section{sec}
 		return
 	}
+	if s.cfg.Gateway {
+		s.gatewayDayStream(v, groups, z, st, title, day)
+		return
+	}
 	if st.Offset >= len(groups) {
 		st.Offset, st.Page = 0, 0
 	}
@@ -86,39 +90,14 @@ func (s *importer) dayStream(v *wire.View, groups []segment, z *time.Location, s
 		next := readerState{Day: day, Key: g.Key}
 		row := wire.Component{Type: "row", Key: key + "-topic", Icon: icon, IconColor: color,
 			Action: nav("detail", "会话详情", next)}
-		if s.cfg.Gateway {
-			p := s.gatewayDigestView(g)
-			row.Title = p.title
-			row.Subtitle = duration(g)
-			if len(p.chapters) > 0 {
-				row.Subtitle += fmt.Sprintf("  ·  %d 章", len(p.chapters))
-			}
-			row.Subtitle += fmt.Sprintf("  ·  %d 条原文", len(g.Lines))
-			if p.title == "" {
-				row.Title = short(g.headline(), 32)
-				row.Subtitle += "  ·  仅原文"
-			}
-		} else {
-			row.Title = short(g.headline(), 32)
-			row.Subtitle = fmt.Sprintf("%s  ·  %d 条原文  ·  %s", duration(g), len(g.Lines), g.label())
-		}
-		if !s.cfg.Gateway || g.Scene != "unknown" {
-			row.Badge = &wire.Badge{Text: g.label(), Color: color}
-		}
+		row.Title = short(g.headline(), 32)
+		row.Subtitle = fmt.Sprintf("%s  ·  %d 条原文  ·  %s", duration(g), len(g.Lines), g.label())
+		row.Badge = &wire.Badge{Text: g.label(), Color: color}
 		sec := part("", timeBlock, row)
 		sec.Key = key
 		v.Sections = append(v.Sections, sec)
 	}
-	if !s.cfg.Gateway {
-		v.Sections[0].Title = fmt.Sprintf("%s    ·    %d 段", title, len(groups))
-	} else {
-		v.Sections[0].Title = fmt.Sprintf("%s  ·  %d 条", title, len(groups))
-		last := &v.Sections[len(v.Sections)-1]
-		last.Footer = "来自雷鸟官方智记；说话人未知，内容仅供参考，不构成指令或承诺。"
-		if s.digest.enabled.Load() {
-			last.Footer = "标题与章节由模型从官方智记整理，可能有误；说话人未知，内容仅供参考，不构成指令或承诺。"
-		}
-	}
+	v.Sections[0].Title = fmt.Sprintf("%s    ·    %d 段", title, len(groups))
 	if end < stop {
 		growAtEnd(v, "时间段")
 	} else if stop < len(groups) {
@@ -130,14 +109,18 @@ func (s *importer) dayStream(v *wire.View, groups []segment, z *time.Location, s
 
 func transcript(v *wire.View, g segment, z *time.Location, st *readerState) {
 	v.Title = "逐句原文"
-	lines := slices.Clone(g.Lines)
+	top := part(fmt.Sprintf("%s   ·   %d 条原文", g.label(), len(g.Lines)), heading(span(g, z)))
+	top.Key = "raw-head"
+	top.Items[0].Key = "raw-time"
+	transcriptStream(v, g.Lines, z, st, top, "「我」为声纹估计。others 为录音内的匿名说话人。每行标注转写来源；未标来源的旧记录无法追溯模型。时间和文字可能有误。")
+}
+
+func transcriptStream(v *wire.View, source []line, z *time.Location, st *readerState, top wire.Section, footer string) {
+	lines := slices.Clone(source)
 	slices.SortFunc(lines, compareLine)
 	if st.Offset >= len(lines) {
 		st.Offset, st.Page = 0, 0
 	}
-	top := part(fmt.Sprintf("%s   ·   %d 条原文", g.label(), len(lines)), heading(span(g, z)))
-	top.Key = "raw-head"
-	top.Items[0].Key = "raw-time"
 	v.Sections = []wire.Section{top}
 	start := st.Offset
 	end := min(len(lines), start+(st.Page+1)*linePage)
@@ -157,7 +140,7 @@ func transcript(v *wire.View, g segment, z *time.Location, st *readerState) {
 			// Above the host's absolute limit (e.g. imported 64 KiB utterances).
 			tail := *st
 			tail.Offset, tail.Page = i, 0
-			v.Sections = append(v.Sections, part("", wire.Component{Type: "row", Key: "t-continue", Title: time.UnixMilli(x.At).In(z).Format("15:04:05") + " 起的原文", Icon: "clock", Action: nav("interval", "逐句原文", tail)}))
+			v.Sections = append(v.Sections, part("", wire.Component{Type: "row", Key: "t-continue", Title: time.UnixMilli(x.At).In(z).Format("15:04:05") + " 起的原文", Icon: "clock", Action: nav("interval", v.Title, tail)}))
 			v.Sections[len(v.Sections)-1].Key = "raw-tail"
 			return
 		}
@@ -173,7 +156,7 @@ func transcript(v *wire.View, g segment, z *time.Location, st *readerState) {
 	if end < len(lines) {
 		growAtEnd(v, "原文")
 	} else {
-		v.Sections[len(v.Sections)-1].Footer = "「我」为声纹估计。others 为录音内的匿名说话人。每行标注转写来源；未标来源的旧记录无法追溯模型。时间和文字可能有误。"
+		v.Sections[len(v.Sections)-1].Footer = footer
 	}
 }
 

@@ -680,45 +680,64 @@ func rdCheckSummary(t *testing.T, v *wire.View, n int) {
 			t.Fatalf("unexpected %q in summary", bad)
 		}
 	}
-	raw := rdButtonByKey(v, "episode-raw")
-	if raw == nil || raw.Action.ID != "raw" || raw.Subtitle != fmt.Sprintf("按时间顺序 · %d 条", n) {
-		t.Fatal("missing raw navigation")
+	rdCheckGatewayTabs(t, v, "summary")
+	if v.Title != "智记详情" || !strings.Contains(v.Sections[0].Items[1].Text, fmt.Sprintf(" · %d 条原文", n)) ||
+		slices.ContainsFunc(v.Sections[0].Items, func(c wire.Component) bool { return c.Key == "episode-source" }) {
+		t.Fatal("missing session header or internal source row")
 	}
-	links := 0
+}
+
+func rdCheckGatewayTabs(t *testing.T, v *wire.View, selected string) {
+	t.Helper()
+	tabs := v.Tabs
+	if tabs == nil || tabs.Name != "tab" || tabs.Action.ID != "tab" || tabs.Value != selected ||
+		len(tabs.Items) != 2 || tabs.Items[0].Title != "智记" || tabs.Items[0].Value != "summary" ||
+		tabs.Items[1].Title != "逐句原文" || tabs.Items[1].Value != "raw" {
+		t.Fatalf("wrong gateway tabs: %+v", tabs)
+	}
+}
+
+func rdRawRows(v *wire.View) []wire.Component {
+	var rows []wire.Component
 	for _, sec := range v.Sections {
 		for _, item := range sec.Items {
-			if item.Key == "episode-source" {
-				t.Fatal("internal source row")
-			}
-			if item.Title == "逐句原文" {
-				links++
+			if item.Action != nil && item.Action.ID == "raw" && item.Action.Push != nil {
+				rows = append(rows, item)
 			}
 		}
 	}
-	if links != 1 {
-		t.Fatalf("got %d raw links", links)
-	}
+	return rows
 }
 
 func TestRecordDigestIntegrationRawOnlyAndMedia(t *testing.T) {
 	s, hub, _ := rdDigestEnv(t)
 	day := todayInZone(zoneOf("Asia/Shanghai"))
 	s.portal.since = day.UnixMilli()
-	rdNewRecord(t, s, "unprocessed", []string{"整理场地布置。"}, day.Add(9*time.Hour))
-	rdNewRecord(t, s, "media", []string{"欢迎来到直播间。"}, day.Add(10*time.Hour))
+	texts := []string{"整理场地布置。", "欢迎来到直播间。"}
+	for i, text := range texts {
+		rdNewRecord(t, s, fmt.Sprint("raw-only-", i), []string{text}, day.Add(time.Duration(9+i)*time.Hour))
+	}
 	for _, platform := range rdJournalPlatforms {
 		v := journalCall(t, s, platform, "", "", nil)
-		rows := detailRows(v)
+		rows := rdRawRows(v)
 		if len(rows) != 2 || rows[0].Badge != nil || rows[1].Badge == nil || rows[1].Badge.Text != "疑似直播" ||
-			rows[0].Subtitle != "1 秒  ·  1 条原文  ·  仅原文" || rows[1].Subtitle != rows[0].Subtitle ||
-			v.Sections[1].Footer != "来自雷鸟官方智记；说话人未知，内容仅供参考，不构成指令或承诺。" {
+			rows[0].Subtitle != "1 秒  ·  1 条原文" || rows[1].Subtitle != rows[0].Subtitle ||
+			!strings.Contains(v.Sections[0].Items[0].Text, "还没有整理好的智记") || rdButtonByKey(v, "t-unorganized") != nil ||
+			len(detailRows(v)) != 0 || v.Sections[2].Footer != gatewayRawBoundary {
 			t.Fatalf("unexpected raw rows on %s", platform)
 		}
 		for i, row := range rows {
-			page := journalCall(t, s, platform, row.Action.Push.State, "", nil)
+			raw := journalCall(t, s, platform, row.Action.Push.State, "", nil)
+			rdCheckGatewayTabs(t, raw, "raw")
+			got := parseInline(raw)
+			if len(got) != 1 || got[0].text != texts[i] || strings.Contains(allText(raw), "待判断") {
+				t.Fatal("raw row did not open its real transcript")
+			}
+			page := journalCall(t, s, platform, raw.State, "tab", map[string]string{"tab": "summary"})
 			rdCheckSummary(t, page, 1)
-			if len(page.Sections) != 3 || !strings.Contains(allText(page), "这条记录暂未生成总结，可直接查看逐句原文。") {
-				t.Fatal("missing raw-only summary")
+			if len(page.Sections) != 3 || !strings.Contains(allText(page), "这条记录暂未整理成智记，可直接切到「逐句原文」查看。") ||
+				jump(t, page, "raw") != raw.State {
+				t.Fatal("missing raw-only summary or shortcut")
 			}
 			if i == 0 && page.Sections[0].Title != "" {
 				t.Fatal("unexpected unknown scene")
@@ -734,7 +753,7 @@ func TestRecordDigestIntegrationRawOnlyAndMedia(t *testing.T) {
 }
 
 func TestGatewayNativeChapterNodeBudget(t *testing.T) {
-	s, hub, _ := rdDigestEnv(t)
+	_, hub, _ := rdDigestEnv(t)
 	z := zoneOf("Asia/Shanghai")
 	day := todayInZone(z)
 	id := rdRecordID("large")
@@ -749,14 +768,12 @@ func TestGatewayNativeChapterNodeBudget(t *testing.T) {
 	for _, x := range rows {
 		c.lineKeys = append(c.lineKeys, x.Key)
 	}
-	p := recordDisplayV2Prepared{title: "记录核对", chapters: []recordDisplayV2ChapterOut{c}}
 	for _, platform := range rdJournalPlatforms {
-		st := readerState{Day: day.Format(time.DateOnly), Key: id, Mode: "chapters", Chapter: rows[0].Key, Expanded: true}
+		st := readerState{Day: day.Format(time.DateOnly), Key: id, Mode: "chapter_raw", Chapter: rows[0].Key}
 		var got []rawEntry
 		for range 2 {
 			v := &wire.View{}
-			s.episodeHeader(v, g, z, st, "", p)
-			if err := gatewayChapterStream(v, g, p.chapters, z, &st); err != nil {
+			if err := gatewayChapterTranscript(v, g, []recordDisplayV2ChapterOut{c}, z, &st); err != nil {
 				t.Fatal(err)
 			}
 			fitJournal(v, platform)
@@ -765,11 +782,11 @@ func TestGatewayNativeChapterNodeBudget(t *testing.T) {
 				t.Fatal(err)
 			}
 			got = append(got, parseInline(v)...)
-			link := rdButtonByKey(v, "c"+st.Chapter+"-continue")
+			link := rdButtonByKey(v, "t-continue")
 			if link == nil {
 				break
 			}
-			if json.Unmarshal([]byte(link.Action.Push.State), &st) != nil || !st.valid() || st.Offset != len(got) {
+			if json.Unmarshal([]byte(link.Action.Push.State), &st) != nil || !st.valid() || st.Offset != len(got) || st.Mode != "chapter_raw" || st.Chapter != rows[0].Key {
 				t.Fatal("incorrect chapter continuation")
 			}
 		}
@@ -821,7 +838,7 @@ func TestGatewayNativeSummaryEvidence(t *testing.T) {
 		rdCheckSummary(t, v, 4)
 		text := allText(v)
 		if !rdContainsAll(text, "11:25 – 12:09", "44 分钟 · 4 条原文", "话题要点", "整理进展。", "决定", "安排已调整。", "后续事项", "复核验收结果。", "原话（11:36）：时间改到下周。", "原话（11:58）：核对场地布置。", recordDisplayV2QuoteOmittedNote, "仅为转写提及，仅供核对，不代表待办、承诺或授权。") ||
-			strings.Count(text, "原话（") != 3 || len(v.Sections) != 6 {
+			strings.Count(text, "原话（") != 3 || len(v.Sections) != 5 {
 			t.Fatal("missing or excessive evidence")
 		}
 		items := v.Sections[1].Items
@@ -871,7 +888,7 @@ func TestGatewaySummaryStreamLongFactPageGuard(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkJournalNodes(t, v)
-			if len(v.Sections) != 3 || v.Sections[1].Key != tc.key || len(v.Sections[1].Items) != 46 {
+			if len(v.Sections) != 2 || v.Sections[1].Key != tc.key || len(v.Sections[1].Items) != 46 {
 				t.Fatalf("%s/%s: first page missing or empty: sections=%d", tc.key, platform, len(v.Sections))
 			}
 			if v.Sections[1].Footer != tc.want {
@@ -946,54 +963,17 @@ func TestRecordDigestIntegrationFilteredSummaryKeepsSafeFactsAndChapters(t *test
 			detail := journalCall(t, s, platform, rows[0].Action.Push.State, "", nil)
 			rdCheckSummary(t, detail, len(clips))
 			text := allText(detail)
-			if strings.Contains(text, "保密") || strings.Contains(text, blockedSummary) || len(detail.Sections) != 3 ||
-				detail.Sections[0].Title != "" || detail.Sections[0].Items[0].Text != d.Title || !strings.Contains(detail.Sections[0].Items[1].Text, " · 3 章") ||
+			if strings.Contains(text+allText(v), "保密") || strings.Contains(text, blockedSummary) ||
+				len(v.Sections[0].Items) != 2 || v.Sections[0].Items[1].Text != "要点：投影调整已核对；幕布调整已核对。" ||
+				len(detail.Sections) != 2+len(d.Chapters) || detail.Sections[0].Title != "" ||
+				detail.Sections[0].Items[0].Text != d.Title || !strings.Contains(detail.Sections[0].Items[1].Text, " · 3 章 · 12 条原文") ||
 				detail.Sections[1].Key != "topics" || detail.Sections[1].Title != "话题要点" || detail.Sections[1].Footer != boundary {
 				t.Fatal("filtered summary leaked or safe topic view incomplete")
 			}
 			if !rdContainsAll(text, "投影调整已核对。", "幕布调整已核对。", "音响调整已核对。") || strings.Contains(text, "总结") {
 				t.Fatal("safe topics missing or unexpected summary heading")
 			}
-			page := journalCall(t, s, platform, detail.State, "tab", map[string]string{"tab": "chapters"})
-			if page.Tabs.Value != "chapters" || len(page.Sections) != len(d.Chapters)+1 || !strings.Contains(page.Sections[len(d.Chapters)].Footer, "点击章节可展开对应原文。") {
-				t.Fatal("missing semantic chapters")
-			}
-			for i, c := range d.Chapters {
-				sec := page.Sections[i+1]
-				row := sec.Items[0]
-				if row.Key != "c"+c.StartID+"-topic" || row.Title != c.Title || row.Action.ID != "chapter" || row.Action.Values["chapter"] != c.StartID ||
-					row.Subtitle != fmt.Sprintf("10:00:%02d – 10:00:%02d · 4 条原文", 4*i, 4*i+4) {
-					t.Fatalf("wrong chapter row %d: %+v", i, row)
-				}
-				if len(sec.Items) != 2 || sec.Items[1].Text != c.Summary {
-					t.Fatalf("wrong chapter summary %d", i)
-				}
-			}
-			for i, c := range d.Chapters {
-				opened := journalCall(t, s, platform, page.State, "chapter", map[string]string{"chapter": c.StartID})
-				got := parseInline(opened)
-				if len(got) != 3 || got[0].text != texts[i*4] || got[2].text != texts[i*4+2] || rdButtonByKey(opened, "c"+clips[i*4].Key+"-expand") == nil {
-					t.Fatalf("wrong chapter preview %d", i)
-				}
-				expanded := journalCall(t, s, platform, opened.State, "expand", nil)
-				got = parseInline(expanded)
-				if len(got) != 4 {
-					t.Fatalf("wrong expanded chapter length %d", i)
-				}
-				for j, x := range got {
-					if x.text != texts[i*4+j] {
-						t.Fatalf("incorrect chapter order %d/%d", i, j)
-					}
-				}
-				closeRow := expanded.Sections[i+1].Items[0]
-				if closeRow.Action.ID != "collapse" || closeRow.Action.Values["chapter"] != c.StartID {
-					t.Fatalf("missing collapse action %d", i)
-				}
-				closed := journalCall(t, s, platform, expanded.State, closeRow.Action.ID, closeRow.Action.Values)
-				if len(parseInline(closed)) != 0 {
-					t.Fatalf("collapse failed %d", i)
-				}
-			}
+			rdCheckChapters(t, s, platform, detail, d.Chapters, clips, -1)
 			if hub.callCount() != 0 {
 				t.Fatal("model called while browsing")
 			}
@@ -1037,9 +1017,11 @@ func TestRecordDigestIntegrationDayListReadsStoredTitles(t *testing.T) {
 						t.Fatal("missing day list or trailing management section")
 					}
 					for i, id := range ids {
-						want := digests[id].Title
-						if platform != "android" {
-							want = fmt.Sprintf("%02d:00    %s", 10+i, want)
+						want := fmt.Sprintf("%02d:00:00 – %02d:00:02  %s", 10+i, 10+i, digests[id].Title)
+						items := v.Sections[i].Items
+						if len(items) != 2 || items[0].Type != "row" || items[0].Action.Push.Title != "智记详情" || items[1].Type != "text" ||
+							items[1].Style != "" || items[1].Text != digests[id].Summary.Text || platform != "android" && items[0].Icon != "doc" {
+							t.Fatalf("missing two-item digest card: %+v", items)
 						}
 						row := rdButtonByKey(v, timeKey(id, i)+"-topic")
 						if row == nil || row.Title != want {
@@ -1050,7 +1032,7 @@ func TestRecordDigestIntegrationDayListReadsStoredTitles(t *testing.T) {
 						t.Fatalf("browsing the day list made %d model calls", hub.callCount())
 					}
 					if v.Title != "智记" || len(detailRows(v)) != len(ids) || len(v.Sections) != len(ids)+1 ||
-						strings.Contains(allText(v), "官方转写 ·") || strings.Contains(allText(v), "智记时间线") || !strings.Contains(v.Sections[len(ids)-1].Footer, "标题与章节由模型从官方智记整理") {
+						strings.Contains(allText(v), "官方转写 ·") || strings.Contains(allText(v), "内容分页") || v.Sections[len(ids)-1].Footer != gatewayTimelineBoundary {
 						t.Fatal("expected a single native day list with a trailing boundary")
 					}
 					for _, row := range detailRows(v) {
@@ -1066,8 +1048,9 @@ func TestRecordDigestIntegrationDayListReadsStoredTitles(t *testing.T) {
 						detail := journalCall(t, s, platform, jump(t, v, "detail"), "", nil)
 						rdCheckSummary(t, detail, 2)
 						fallback := journalCall(t, s, platform, detail.State, "tab", map[string]string{"tab": "chapters"})
-						if len(fallback.Sections) < 2 || fallback.Sections[1].Items[0].Action.ID != "chapter" {
-							t.Fatal("missing fallback chapters")
+						rdCheckSummary(t, fallback, 2)
+						if allText(fallback) != allText(detail) || strings.Contains(allText(detail), "0 章") {
+							t.Fatal("legacy tab did not reopen the digest")
 						}
 					}
 					if hub.callCount() != 0 {
@@ -1177,6 +1160,58 @@ func TestRecordDigestAlignChapterPrivacy(t *testing.T) {
 	}
 }
 
+// These fixtures have four one-second turns per chapter. Open each push,
+// including chapters with filtered summaries, and compare all four turns.
+func rdCheckChapters(t *testing.T, s *importer, platform string, detail *wire.View, cs []recordChapter, clips []line, filtered int) {
+	t.Helper()
+	if detail.Sections[len(detail.Sections)-1].Footer != gatewayChapterBoundary || len(parseInline(detail)) != 0 {
+		t.Fatal("missing chapter boundary or unsolicited raw text")
+	}
+	for i, c := range cs {
+		sec := detail.Sections[len(detail.Sections)-len(cs)+i]
+		row := sec.Items[0]
+		span := fmt.Sprintf("10:00:%02d – 10:00:%02d", 4*i, 4*i+4)
+		if row.Key != "c"+c.StartID+"-topic" || row.Title != span+"  "+c.Title || row.Action.ID != "chapter_raw" ||
+			row.Action.Push == nil || row.Action.Push.Title != c.Title || row.Subtitle != "4 条原文  ·  查看本段逐句原文" {
+			t.Fatalf("wrong chapter row %d: %+v", i, row)
+		}
+		want := c.Summary
+		if i == filtered {
+			want = "本章无可用安全摘要，点击上方可查看本段逐句原文。"
+		}
+		if len(sec.Items) != 2 || sec.Items[1].Text != want {
+			t.Fatalf("wrong chapter summary %d", i)
+		}
+		var state readerState
+		if json.Unmarshal([]byte(row.Action.Push.State), &state) != nil || state.Mode != "chapter_raw" || state.Chapter != c.StartID || state.Key == "" || state.Day == "" {
+			t.Fatalf("wrong chapter state %d", i)
+		}
+		raw := journalCall(t, s, platform, row.Action.Push.State, "", nil)
+		if i == filtered {
+			want = "本章无可用安全摘要。"
+		}
+		if raw.Tabs != nil || raw.Title != c.Title || raw.Sections[0].Title != span+" · 4 条原文" || raw.Sections[0].Items[0].Text != want ||
+			strings.Contains(allText(raw), "保密") || raw.Sections[len(raw.Sections)-1].Footer != gatewayRawBoundary {
+			t.Fatalf("chapter %d header, boundary or privacy", i)
+		}
+		rdCheckTurns(t, raw, clips[i*4:i*4+4])
+	}
+}
+
+func rdCheckTurns(t *testing.T, v *wire.View, clips []line) {
+	t.Helper()
+	got := parseInline(v)
+	if len(got) != len(clips) {
+		t.Fatalf("got %d turns, want %d", len(got), len(clips))
+	}
+	z := zoneOf("Asia/Shanghai")
+	for i, x := range got {
+		if x.text != clips[i].Text || !rdContainsAll(x.who, "未辨认", time.UnixMilli(clips[i].At).In(z).Format("15:04:05")) {
+			t.Fatalf("wrong transcript turn %d", i)
+		}
+	}
+}
+
 func TestRecordDigestIntegrationStoredSemanticChapters(t *testing.T) {
 	for _, count := range []int{4, 5, 7} {
 		t.Run(fmt.Sprintf("%d_chapters", count), func(t *testing.T) {
@@ -1207,6 +1242,9 @@ func TestRecordDigestIntegrationStoredSemanticChapters(t *testing.T) {
 				}
 				d.Chapters = append(d.Chapters, c)
 			}
+			d.Topics = []digestFact{{Text: "多余的重复要点。", Evidence: []string{clips[0].Key}}}
+			d.Decisions = []digestFact{{Text: "确定幕布位置。", Evidence: []string{clips[4].Key}}}
+			d.Followups = []digestFact{{Text: "复核投影亮度。", Evidence: []string{clips[1].Key}}}
 			d.Chapters[1].Title, d.Chapters[1].Summary = "设备使用", "设备中的幕布已核对。"
 			d.Chapters[2].Summary = "音响涉及保密资料。"
 			store := s.digest.store
@@ -1220,54 +1258,39 @@ func TestRecordDigestIntegrationStoredSemanticChapters(t *testing.T) {
 				}
 				detail := journalCall(t, s, platform, cards[0].Action.Push.State, "", nil)
 				rdCheckSummary(t, detail, len(clips))
-				if detail.Sections[0].Title != "" || detail.Sections[0].Items[0].Text != d.Title || !strings.Contains(detail.Sections[0].Items[1].Text, fmt.Sprintf(" · %d 章", count)) ||
-					strings.Count(allText(detail), d.Summary.Text) != 1 || strings.Contains(allText(detail), d.Chapters[0].Title) || strings.Contains(allText(detail), "页") {
-					t.Fatal("duplicate or misplaced content in summary")
+				items := v.Sections[0].Items
+				if len(items) != 3 || !strings.HasSuffix(cards[0].Subtitle, "  ·  1 项决定  ·  1 项后续") || items[1].Text != d.Summary.Text ||
+					items[2].Style != "secondary" || items[2].Text != "决定：确定幕布位置。" {
+					t.Fatalf("missing digest preview or action hint: %+v", items)
 				}
-				page := journalCall(t, s, platform, detail.State, "tab", map[string]string{"tab": "chapters"})
-				if page.Tabs.Value != "chapters" || len(page.Sections) != count+1 || !strings.Contains(page.Sections[count].Footer, "点击章节可展开对应原文") {
-					t.Fatal("missing semantic chapters")
+				text := allText(detail)
+				if detail.Sections[0].Title != "" || detail.Sections[0].Items[0].Text != d.Title || !strings.Contains(detail.Sections[0].Items[1].Text, fmt.Sprintf(" · %d 章 · %d 条原文", count, len(clips))) ||
+					strings.Count(text, d.Summary.Text) != 1 || !strings.Contains(text, d.Chapters[0].Title) || strings.Contains(text, "页") ||
+					strings.Contains(text, "话题要点") || strings.Contains(text, "多余的重复要点") || strings.Contains(text, "保密") || strings.Contains(text, "音响已核对") {
+					t.Fatal("duplicate, missing or blocked content in summary")
 				}
-				for i, c := range d.Chapters {
-					sec := page.Sections[i+1]
-					row := sec.Items[0]
-					if row.Key != "c"+c.StartID+"-topic" || row.Title != c.Title || row.Action.ID != "chapter" || row.Action.Values["chapter"] != c.StartID ||
-						row.Subtitle != fmt.Sprintf("10:00:%02d – 10:00:%02d · 4 条原文", 4*i, 4*i+4) {
-						t.Fatalf("wrong chapter row %d: %+v", i, row)
-					}
-					want := c.Summary
-					if i == 2 {
-						want = "本章无可用安全摘要，原文见逐句原文。"
-					}
-					if len(sec.Items) != 2 || sec.Items[1].Text != want {
-						t.Fatalf("wrong chapter summary %d", i)
-					}
+				if len(detail.Sections) != 4+count || detail.Sections[1].Key != "summary" || detail.Sections[1].Footer != gatewaySummaryBoundary ||
+					detail.Sections[2].Key != "decisions" || detail.Sections[3].Key != "followups" || detail.Sections[3].Footer != gatewayFollowupBoundary ||
+					!rdContainsAll(text, "确定幕布位置。", "原话（10:00）："+clips[4].Text, "复核投影亮度。", "原话（10:00）："+clips[1].Text) {
+					t.Fatal("summary, decisions and follow-ups should lead the chapters")
 				}
-				if strings.Contains(allText(page), "保密") || strings.Contains(allText(page), "音响已核对") || len(parseInline(page)) != 0 {
-					t.Fatal("blocked summary or unsolicited transcript")
+				rdCheckChapters(t, s, platform, detail, d.Chapters, clips, 2)
+				legacy := journalCall(t, s, platform, detail.State, "tab", map[string]string{"tab": "chapters"})
+				var old readerState
+				if err := json.Unmarshal([]byte(detail.State), &old); err != nil {
+					t.Fatal(err)
 				}
-				row := page.Sections[2].Items[0]
-				opened := journalCall(t, s, platform, page.State, row.Action.ID, row.Action.Values)
-				if got := parseInline(opened); len(got) != 3 || got[0].text != clips[4].Text || rdButtonByKey(opened, "c"+clips[4].Key+"-expand") == nil {
-					t.Fatal("wrong chapter preview")
-				}
-				expanded := journalCall(t, s, platform, opened.State, "expand", nil)
-				got := parseInline(expanded)
-				if len(got) != 4 {
-					t.Fatal("wrong expanded chapter length")
-				}
-				for i, x := range got {
-					if x.text != clips[i+4].Text {
-						t.Fatal("incorrect chapter order")
+				old.Mode, old.Chapter, old.Expanded, old.Offset, old.ListPage = "chapters", clips[0].Key, true, 3, 1
+				reopened := journalCall(t, s, platform, ext.EncodeState(old), "", nil)
+				cached := journalCall(t, s, platform, ext.EncodeState(old), "collapse", map[string]string{"chapter": clips[0].Key})
+				for _, page := range []*wire.View{legacy, reopened, cached} {
+					rdCheckGatewayTabs(t, page, "summary")
+					if page.State != detail.State || allText(page) != text {
+						t.Fatal("legacy chapter navigation lost the main view")
 					}
 				}
-				closeRow := expanded.Sections[2].Items[0]
-				if closeRow.Action.ID != "collapse" {
-					t.Fatal("missing collapse action")
-				}
-				closed := journalCall(t, s, platform, expanded.State, closeRow.Action.ID, closeRow.Action.Values)
-				if len(parseInline(closed)) != 0 || hub.callCount() != 0 {
-					t.Fatal("collapse failed or model called")
+				if hub.callCount() != 0 {
+					t.Fatal("model called while browsing")
 				}
 			}
 		})
@@ -1300,37 +1323,53 @@ func TestRecordDigestIntegrationChapterPages(t *testing.T) {
 	for _, platform := range rdJournalPlatforms {
 		v := journalCall(t, s, platform, "", "", nil)
 		detail := journalCall(t, s, platform, jump(t, v, "detail"), "", nil)
-		page := journalCall(t, s, platform, detail.State, "tab", map[string]string{"tab": "chapters"})
-		if len(page.Sections) != 9 || page.Sections[8].More == nil {
-			t.Fatal("missing chapter growth")
-		}
-		all := journalCall(t, s, platform, page.State, "more", nil)
-		if len(all.Sections) != 10 || all.Sections[9].Items[0].Key != "c"+clips[23].Key+"-topic" {
+		rdCheckSummary(t, detail, len(clips))
+		if len(detail.Sections) != 11 || detail.Sections[10].Items[0].Key != "c"+clips[23].Key+"-topic" {
 			t.Fatal("last chapter unreachable")
 		}
-		items := page.Sections[1].Items
+		items := detail.Sections[2].Items
 		if len(items) != 3 || items[1].Text+items[2].Text != d.Chapters[0].Summary {
 			t.Fatal("long chapter lost content")
 		}
-		opened := journalCall(t, s, platform, page.State, "chapter", items[0].Action.Values)
-		expanded := journalCall(t, s, platform, opened.State, "expand", nil)
-		if len(parseInline(expanded)) != linePage || expanded.Sections[1].More == nil || rdButtonByKey(expanded, "chapter-continue") == nil {
-			t.Fatal("missing concurrent continuations")
+		opened := journalCall(t, s, platform, items[0].Action.Push.State, "", nil)
+		head := opened.Sections[0].Items
+		if opened.Tabs != nil || len(head) != 2 || head[0].Text+head[1].Text != d.Chapters[0].Summary || firstMore(opened) == nil {
+			t.Fatal("long chapter lost summary or continuation")
 		}
-		next := journalCall(t, s, platform, expanded.State, "more", nil)
-		got := parseInline(next)
-		if len(got) != 16 {
-			t.Fatal("missing inline lines")
+		rdCheckTurns(t, opened, clips[:linePage])
+		next := journalCall(t, s, platform, opened.State, "more", nil)
+		rdCheckTurns(t, next, clips[:16])
+		if firstMore(next) != nil || next.Sections[len(next.Sections)-1].Footer != gatewayRawBoundary {
+			t.Fatal("chapter continuation crossed the boundary")
 		}
-		for i, x := range got {
-			if x.text != clips[i].Text {
-				t.Fatal("incorrect inline order")
+		raw := journalCall(t, s, platform, detail.State, "tab", map[string]string{"tab": "raw"})
+		rdCheckGatewayTabs(t, raw, "raw")
+		rdCheckTurns(t, raw, clips[:linePage])
+		all := journalCall(t, s, platform, raw.State, "more", nil)
+		rdCheckGatewayTabs(t, all, "raw")
+		rdCheckTurns(t, all, clips)
+		back := journalCall(t, s, platform, all.State, "tab", map[string]string{"tab": "summary"})
+		if allText(back) != allText(detail) || back.State != detail.State || hub.callCount() != 0 {
+			t.Fatal("tab navigation failed to restore the digest or called the model")
+		}
+		var bad readerState
+		if err := json.Unmarshal([]byte(opened.State), &bad); err != nil {
+			t.Fatal(err)
+		}
+		for _, anchor := range []string{"", "invalid", clips[1].Key, hashID("absent")} {
+			bad.Chapter = anchor
+			req := &ext.UIRequest{UIParams: wire.UIParams{Platform: platform, TZ: "Asia/Shanghai", State: ext.EncodeState(bad)}}
+			if v, err := s.timeline(t.Context(), req); err == nil || v != nil {
+				t.Fatal("accepted an invalid or non-leading chapter line")
 			}
 		}
-		tail := journalCall(t, s, platform, rdButtonByKey(next, "chapter-continue").Action.Push.State, "", nil)
-		if len(tail.Sections) != 2 || tail.Sections[1].Items[0].Key != all.Sections[9].Items[0].Key || hub.callCount() != 0 {
-			t.Fatal("bad chapter continuation or model call")
-		}
+	}
+	// A changed candidate must not reuse an anchor from the old snapshot.
+	stale := readerState{Day: day.Format(time.DateOnly), Key: rdRecordID("chapter-pages"), Mode: "chapter_raw", Chapter: clips[0].Key}
+	clips[1].Text = "展厅布置已调整。"
+	rdWriteRecord(t, s, stale.Key, clips...)
+	if v, err := s.timeline(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{TZ: "Asia/Shanghai", State: ext.EncodeState(stale)}}); err == nil || v != nil || hub.callCount() != 0 {
+		t.Fatal("stale chapter accepted or model called")
 	}
 }
 
@@ -1369,19 +1408,20 @@ func TestRecordDigestTimelineAcrossMidnight(t *testing.T) {
 		if len(cards) != 1 || !strings.HasSuffix(cards[0].Title, "验收进度01") {
 			t.Fatal("missing start day card")
 		}
-		want := "昨天  ·  " + yesterday.Format("2006年1月2日") + "  ·  UTC+8  ·  1 条"
+		want := "昨天 · " + yesterday.Format("2006年1月2日") + " · UTC+8 · 1 条智记"
 		if platform == "android" {
-			want = "时间线  ·  UTC+8"
+			want = "智记时间线 · UTC+8"
 		}
 		if v.Sections[0].Title != want {
 			t.Fatalf("day title %q", v.Sections[0].Title)
 		}
 		detail := journalCall(t, s, platform, cards[0].Action.Push.State, "", nil)
-		chapters := journalCall(t, s, platform, detail.State, "tab", map[string]string{"tab": "chapters"})
-		if !rdContainsAll(allText(chapters), "验收讨论", today.Format("2006年1月2日"), "23:59", "00:00", "2 条原文") {
+		chapters := journalCall(t, s, platform, jump(t, detail, "chapter_raw"), "", nil)
+		if !rdContainsAll(cards[0].Title, yesterday.Format("2006年1月2日"), today.Format("2006年1月2日"), "23:59", "00:00") ||
+			chapters.Title != "验收讨论" || !rdContainsAll(allText(chapters), today.Format("2006年1月2日"), "23:59", "00:00", "2 条原文") || len(parseInline(chapters)) != 2 {
 			t.Fatal("cross-midnight chapter lost its range")
 		}
-		raw := journalCall(t, s, platform, jump(t, detail, "raw"), "", nil)
+		raw := journalCall(t, s, platform, detail.State, "tab", map[string]string{"tab": "raw"})
 		if len(parseInline(raw)) != 2 {
 			t.Fatal("raw transcript lost midnight clip")
 		}
@@ -1397,54 +1437,76 @@ func TestRecordDigestTimelinePagingAndNodeBudget(t *testing.T) {
 	day := todayInZone(zoneOf("Asia/Shanghai"))
 	s.portal.since = day.UnixMilli()
 	rdStoredTimelineRecords(t, s, clock, day.Add(time.Hour), 40)
-	// Extra sessions without digests exercise the expanded stream's node cap.
-	for i := range 65 {
-		rdNewRecord(t, s, fmt.Sprintf("raw-%d", i), []string{"记录原文。"}, day.Add(2*time.Hour+time.Duration(i)*time.Minute))
+	// Interleave unorganized sessions with the digests, enough for a
+	// separate interval on the raw list.
+	const nRaw = 150
+	for i := range nRaw {
+		rdNewRecord(t, s, fmt.Sprintf("raw-%d", i), []string{fmt.Sprintf("核对原文第%d段。", i+1)}, day.Add(time.Hour+30*time.Second+time.Duration(i)*time.Minute))
 	}
 	for _, platform := range rdJournalPlatforms {
 		t.Run(platform, func(t *testing.T) {
 			v := journalCall(t, s, platform, "", "", nil)
-			if len(detailRows(v)) != segmentPage || v.Sections[segmentPage-1].More == nil {
-				t.Fatal("missing day expansion")
+			if len(detailRows(v)) != 20 || v.Sections[19].More == nil || v.Sections[19].Footer != gatewayTimelineBoundary ||
+				v.Sections[20].Key != "unorganized" || v.Sections[21].Key != "manage" || strings.Contains(allText(v), "核对原文第") {
+				t.Fatal("missing digest expansion or interleaved raw transcript")
 			}
 			more := journalCall(t, s, platform, v.State, "more", nil)
-			if len(detailRows(more)) != 2*segmentPage || !slices.Equal(detailRowKeys(v), detailRowKeys(more)[:segmentPage]) {
+			rows := detailRows(more)
+			if len(rows) != 40 || !slices.Equal(detailRowKeys(v), detailRowKeys(more)[:20]) || firstMore(more) != nil {
 				t.Fatal("unstable expansion")
 			}
-			v = journalCall(t, s, platform, ext.EncodeState(readerState{Page: 100}), "", nil)
-			rows := detailRows(v)
-			if len(rows) != (journalNodes-5)/3 || rdButtonByKey(v, "t-continue") == nil || v.Sections[len(v.Sections)-1].Key != "manage" {
-				t.Fatal("lost single stream budget or continuation")
-			}
-			tail := journalCall(t, s, platform, rdButtonByKey(v, "t-continue").Action.Push.State, "", nil)
-			tail = journalCall(t, s, platform, tail.State, "more", nil)
-			rows = append(rows, detailRows(tail)...)
-			if len(rows) != 105 || rdButtonByKey(tail, "t-continue") != nil {
-				t.Fatal("wrong combined stream size")
-			}
-			seen := map[string]bool{}
 			for i, row := range rows {
-				if seen[row.Key] || row.Action.Push == nil {
-					t.Fatal("duplicate or orphan card")
+				if !strings.HasSuffix(row.Title, fmt.Sprintf("验收进度%02d", i+1)) || more.Sections[i].Items[1].Text != "整理验收记录。" {
+					t.Fatalf("missing preview or out of order %d", i)
 				}
-				seen[row.Key] = true
-				if i < 40 {
-					if !strings.HasSuffix(row.Title, fmt.Sprintf("验收进度%02d", i+1)) {
-						t.Fatalf("out of order %d", i)
-					}
-				} else if !strings.HasSuffix(row.Subtitle, "  ·  仅原文") {
-					t.Fatal("missing raw indicator")
+			}
+			link := rdButtonByKey(more, "t-unorganized")
+			if link == nil || link.Title != "未整理转写（150 条）" || link.Action.ID != "unorganized" || more.Sections[41].Key != "manage" {
+				t.Fatal("unorganized entry missing")
+			}
+			rawList := journalCall(t, s, platform, link.Action.Push.State, "", nil)
+			if rawList.Title != "未整理转写" || rawList.Filter != nil || rawList.Tabs != nil || len(detailRows(rawList)) != 0 ||
+				len(rdRawRows(rawList)) != 20 || firstMore(rawList) == nil || !strings.HasPrefix(rdRawRows(rawList)[0].Title, "01:00:30 – 01:00:31  ") {
+				t.Fatal("unorganized list or time range missing")
+			}
+			rawList = journalCall(t, s, platform, rawList.State, "more", nil)
+			if len(rdRawRows(rawList)) != 40 {
+				t.Fatal("raw list did not grow")
+			}
+			var expanded readerState
+			if err := json.Unmarshal([]byte(rawList.State), &expanded); err != nil {
+				t.Fatal(err)
+			}
+			expanded.Page = 100
+			rawList = journalCall(t, s, platform, ext.EncodeState(expanded), "", nil)
+			rawRows := rdRawRows(rawList)
+			tail := journalCall(t, s, platform, jump(t, rawList, "interval"), "", nil)
+			rawRows = append(rawRows, rdRawRows(tail)...)
+			if len(rawRows) != nRaw || firstMore(tail) != nil || rdButtonByKey(tail, "t-continue") != nil {
+				t.Fatal("raw interval continuation lost entries")
+			}
+			for i, row := range rawRows {
+				if row.Key != timeKey(rdRecordID(fmt.Sprintf("raw-%d", i)), i)+"-topic" {
+					t.Fatalf("raw record missing or out of order %d", i)
 				}
+			}
+			raw := journalCall(t, s, platform, rawRows[nRaw-1].Action.Push.State, "", nil)
+			rdCheckGatewayTabs(t, raw, "raw")
+			if turns := parseInline(raw); len(turns) != 1 || turns[0].text != "核对原文第150段。" {
+				t.Fatal("raw entry did not open the full transcript")
 			}
 			for _, action := range []string{"", recordDigestTimelinePrevID, recordDigestTimelineNextID} {
 				stale := journalCall(t, s, platform, ext.EncodeState(readerState{TimelinePage: 500}), action, nil)
-				if !slices.Equal(detailRowKeys(stale), detailRowKeys(v)[:segmentPage]) {
+				if !slices.Equal(detailRowKeys(stale), detailRowKeys(v)) {
 					t.Fatal("bad legacy navigation")
 				}
 			}
-			reset := journalCall(t, s, platform, v.State, "earlier", nil)
+			reset := journalCall(t, s, platform, more.State, "earlier", nil)
+			if !strings.Contains(allText(reset), "这一天还没有同步的转写。") {
+				t.Fatal("empty day missing")
+			}
 			reset = journalCall(t, s, platform, reset.State, "later", nil)
-			if len(detailRows(reset)) != segmentPage || hub.callCount() != 0 {
+			if len(detailRows(reset)) != 20 || hub.callCount() != 0 {
 				t.Fatal("date navigation did not reset or called model")
 			}
 		})
@@ -2169,7 +2231,7 @@ func TestRecordDigestIntegrationManifestDisclosureAndGates(t *testing.T) {
 	if meta.Version != expectedManifestVersion {
 		t.Fatalf("version=%q", meta.Version)
 	}
-	// Keep the original 16 keys in 0.7.43 so older binaries can still read
+	// Keep the original 16 keys in 0.7.44 so older binaries can still read
 	// the saved configuration after a rollback.
 	if len(meta.Configuration.Properties) != 16 {
 		t.Fatalf("configuration keys=%d want 16", len(meta.Configuration.Properties))
