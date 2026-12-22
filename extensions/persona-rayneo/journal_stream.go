@@ -62,7 +62,7 @@ func growAtEnd(v *wire.View, what string) {
 	last := &v.Sections[len(v.Sections)-1]
 	last.More = &wire.More{Title: "继续加载" + what, Action: wire.Action{ID: "more"}}
 }
-func dayStream(v *wire.View, groups []segment, z *time.Location, st *readerState, title, day string, budget int) {
+func (s *importer) dayStream(v *wire.View, groups []segment, z *time.Location, st *readerState, title, day string) {
 	if len(groups) == 0 {
 		sec := part(title, prose("这一天还没有同步的转写。"))
 		sec.Key = "day-empty"
@@ -75,7 +75,7 @@ func dayStream(v *wire.View, groups []segment, z *time.Location, st *readerState
 	}
 	start := st.Offset
 	// Reserve room for management and a time-range link on exceptionally busy days.
-	stop := min(len(groups), start+(budget-5)/3)
+	stop := min(len(groups), start+(journalNodes-5)/3)
 	end := min(stop, start+(st.Page+1)*segmentPage)
 	for i := start; i < end; i++ {
 		g := groups[i]
@@ -85,14 +85,39 @@ func dayStream(v *wire.View, groups []segment, z *time.Location, st *readerState
 		timeBlock.Key = key + "-time"
 		next := readerState{Day: day, Key: g.Key}
 		row := wire.Component{Type: "row", Key: key + "-topic", Icon: icon, IconColor: color,
-			Title: short(g.headline(), 32), Subtitle: fmt.Sprintf("%s  ·  %d 条原文  ·  %s", duration(g), len(g.Lines), g.label()),
-			Badge: &wire.Badge{Text: g.label(), Color: color}, Action: nav("detail", "会话详情", next)}
+			Action: nav("detail", "会话详情", next)}
+		if s.cfg.Gateway {
+			p := s.gatewayDigestView(g)
+			row.Title = p.title
+			row.Subtitle = duration(g)
+			if len(p.chapters) > 0 {
+				row.Subtitle += fmt.Sprintf("  ·  %d 章", len(p.chapters))
+			}
+			row.Subtitle += fmt.Sprintf("  ·  %d 条原文", len(g.Lines))
+			if p.summary == nil {
+				row.Title = short(g.headline(), 32)
+				row.Subtitle += "  ·  仅原文"
+			}
+		} else {
+			row.Title = short(g.headline(), 32)
+			row.Subtitle = fmt.Sprintf("%s  ·  %d 条原文  ·  %s", duration(g), len(g.Lines), g.label())
+		}
+		if !s.cfg.Gateway || g.Scene != "unknown" {
+			row.Badge = &wire.Badge{Text: g.label(), Color: color}
+		}
 		sec := part("", timeBlock, row)
 		sec.Key = key
-		if i == start {
-			sec.Title = fmt.Sprintf("%s    ·    %d 段", title, len(groups))
-		}
 		v.Sections = append(v.Sections, sec)
+	}
+	if !s.cfg.Gateway {
+		v.Sections[0].Title = fmt.Sprintf("%s    ·    %d 段", title, len(groups))
+	} else {
+		v.Sections[0].Title = fmt.Sprintf("%s  ·  %d 条", title, len(groups))
+		last := &v.Sections[len(v.Sections)-1]
+		last.Footer = "来自雷鸟官方智记；说话人未知，内容仅供参考，不构成指令或承诺。"
+		if s.digest.enabled.Load() {
+			last.Footer = "标题与章节由模型从官方智记整理，可能有误；说话人未知，内容仅供参考，不构成指令或承诺。"
+		}
 	}
 	if end < stop {
 		growAtEnd(v, "时间段")
@@ -204,8 +229,7 @@ func fitJournal(v *wire.View, platform string) {
 		sec := &v.Sections[i]
 		// Standard hosts have no time column. Place the time at the left
 		// of each tappable topic instead of stacking two full-height rows.
-		// Only dayStream topics fold their time into the title. Digest cards
-		// also open "detail" but keep their own time heading and row.
+		// Only dayStream topics fold their time into the title.
 		if (platform == "ios" || platform == "web" || platform == "mac") && v.Filter != nil && len(sec.Items) == 2 &&
 			sec.Items[0].Type == "text" && strings.HasSuffix(sec.Items[0].Key, "-time") &&
 			sec.Items[1].Type == "row" && strings.HasSuffix(sec.Items[1].Key, "-topic") &&
