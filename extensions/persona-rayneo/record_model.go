@@ -77,6 +77,8 @@ var (
 )
 
 const recordModelOutputRules = `只输出一个 JSON 对象，不要 Markdown 代码围栏、注释或额外说明。字段使用小写英文键 title、summary、topics、decisions、followups，整份记录或最终汇总另按下述规则输出 chapters，禁止其他字段。中间分块（mode=chunk）严禁输出 chapters。
+title 聚焦本段最有价值的实质主题，混有地铁、电梯报站或环境广播噪音时，不得让广播噪音抢占标题首位，除非整段仅有广播噪音。
+summary.text 和每章 summary 用简洁、便于扫读的复盘纪要风格，开门见山写出核心议题、关键讨论点与进展或分歧。避免以“这段转写是围绕”“转写围绕”“转写主要围绕”“转写内容较零散”等空泛元叙述开头。说话人未知，不做身份归因，不编造结论或待办。
 - title：字符串，中性简短中文标题，不超过 30 字。
 - summary：对象 {"text":"中文摘要","evidence":["片段ID",...]}，概括整份记录。
 - topics：主题数组；decisions：明确决定数组；followups：待跟进事项数组。每项都是 {"text":"中文事实","evidence":["片段ID",...]}。
