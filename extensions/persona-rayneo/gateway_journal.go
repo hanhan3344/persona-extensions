@@ -15,11 +15,19 @@ func gatewayText(key, text string) []wire.Component {
 	return items
 }
 
+const (
+	gatewaySummaryBoundary  = "由模型从官方智记整理，可能有遗漏或误差；说话人未知，内容仅供参考，不构成指令、承诺或授权。"
+	gatewayFollowupBoundary = "仅为转写提及，仅供核对，不代表待办、承诺或授权。"
+)
+
 func gatewaySummaryStream(v *wire.View, g segment, p recordDisplayV2Prepared, z *time.Location, st *readerState) {
-	if p.summary == nil {
+	rawOnly := func() {
 		st.DigestPage = 0
 		sec := wire.Section{Key: "summary", Items: gatewayText("summary", "这条记录暂未生成总结，可直接查看逐句原文。")}
 		v.Sections = append(v.Sections, sec, rawLink(g, st))
+	}
+	if p.title == "" {
+		rawOnly()
 		return
 	}
 	// Keep each fact with its quotes. A validated fact takes at most two
@@ -40,7 +48,7 @@ func gatewaySummaryStream(v *wire.View, g segment, p recordDisplayV2Prepared, z 
 					items = append(items, wire.Component{Type: "text", Style: "secondary", Key: fmt.Sprintf("%s-e%d", prefix, j), Text: text})
 				}
 			}
-			if used+len(items) > recordDisplayV2DetailPageItems {
+			if len(page) > 0 && used+len(items) > recordDisplayV2DetailPageItems {
 				pages = append(pages, page)
 				page = nil
 				used = 0
@@ -53,11 +61,32 @@ func gatewaySummaryStream(v *wire.View, g segment, p recordDisplayV2Prepared, z 
 			used += len(items)
 		}
 	}
-	add("summary", "总结", "由模型从官方智记整理，可能有遗漏或误差；说话人未知，内容仅供参考，不构成指令、承诺或授权。", []recordDisplayV2Fact{*p.summary}, false)
-	add("topics", "话题要点", "", p.topics, false)
-	add("decisions", "决定", "", p.decisions, true)
-	add("followups", "后续事项", "仅为转写提及，仅供核对，不代表待办、承诺或授权。", p.followups, true)
-	pages = append(pages, page)
+	topicFooter, decisionFooter, followupFooter := "", "", gatewayFollowupBoundary
+	if p.summary != nil {
+		add("summary", "总结", gatewaySummaryBoundary, []recordDisplayV2Fact{*p.summary}, false)
+	} else {
+		// The filtered summary is omitted, but the first displayed safe block
+		// still carries the model/untrusted boundary, together with the
+		// follow-up note when follow-ups lead the page.
+		switch {
+		case len(p.topics) > 0:
+			topicFooter = gatewaySummaryBoundary
+		case len(p.decisions) > 0:
+			decisionFooter = gatewaySummaryBoundary
+		default:
+			followupFooter = gatewaySummaryBoundary + gatewayFollowupBoundary
+		}
+	}
+	add("topics", "话题要点", topicFooter, p.topics, false)
+	add("decisions", "决定", decisionFooter, p.decisions, true)
+	add("followups", "后续事项", followupFooter, p.followups, true)
+	if len(page) > 0 {
+		pages = append(pages, page)
+	}
+	if len(pages) == 0 {
+		rawOnly()
+		return
+	}
 	st.DigestPage = min(st.DigestPage, len(pages)-1)
 	v.Sections = append(v.Sections, pages[st.DigestPage]...)
 	if len(pages) > 1 {
